@@ -1,0 +1,352 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* --- Local Font Definitions (Host Grotesk, Unbounded, and Azeret Mono) --- */
+@font-face {
+  font-family: 'Host Grotesk';
+  src: url('/fonts/Host_Grotesk/HostGrotesk-VariableFont_wght.ttf') format('truetype-variations');
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Host Grotesk';
+  src: url('/fonts/Host_Grotesk/HostGrotesk-Italic-VariableFont_wght.ttf') format('truetype-variations');
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Unbounded';
+  src: url('/fonts/Unbounded/Unbounded-VariableFont_wght.ttf') format('truetype-variations');
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Azeret Mono';
+  src: url('/fonts/Azeret_Mono/AzeretMono-VariableFont_wght.ttf') format('truetype-variations');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Azeret Mono';
+  src: url('/fonts/Azeret_Mono/AzeretMono-Italic-VariableFont_wght.ttf') format('truetype-variations');
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@layer base {
+  :root {
+    --accent: #FBDB7B;
+    --accent-strong: #8A6200;
+  }
+
+  html.dark {
+    --accent: #FBDB7B;
+    --accent-strong: #FBDB7B;
+  }
+
+  html {
+    font-family: 'Host Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    letter-spacing: -0.011em;
+  }
+
+  body {
+    background-color: #F8F9F5;
+    background-image: 
+      radial-gradient(at 15% 15%, rgba(251, 219, 123, 0.08) 0px, transparent 55%),
+      radial-gradient(at 85% 85%, rgba(138, 98, 0, 0.04) 0px, transparent 50%),
+      radial-gradient(at 85% 15%, rgba(251, 219, 123, 0.05) 0px, transparent 45%);
+    background-attachment: fixed;
+    color: #1C1917;
+    min-height: 100vh;
+    transition: background-color 0.25s ease, color 0.25s ease;
+  }
+
+  html.dark body {
+    background-color: #121310;
+    background-image: 
+      radial-gradient(at 15% 15%, rgba(251, 219, 123, 0.06) 0px, transparent 55%),
+      radial-gradient(at 85% 85%, rgba(251, 219, 123, 0.04) 0px, transparent 50%),
+      radial-gradient(at 80% 20%, rgba(251, 219, 123, 0.035) 0px, transparent 45%);
+    background-attachment: fixed;
+    color: #F3F4F1;
+  }
+
+  /* Unbounded is strictly display-only for brand wordmarks and hero titles */
+  .font-display {
+    font-family: 'Unbounded', sans-serif;
+    letter-spacing: -0.03em;
+  }
+
+  /* Azeret Mono for code, technical figures, logs, timestamps, and durations */
+  .font-mono, code, kbd, samp, pre {
+    font-family: 'Azeret Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-feature-settings: 'tnum' on, 'zero' on;
+  }
+
+  button, input, select, textarea {
+    font: inherit;
+  }
+
+  /* Text selection based on Lemon accent palette, following Banana and Kiwi */
+  ::selection {
+    background: rgba(251, 219, 123, 0.45);
+    color: #451A03;
+  }
+
+  .dark ::selection,
+  html.dark ::selection {
+    background: rgba(251, 219, 123, 0.35);
+    color: #FFF8D1;
+  }
+}
+
+/* --- Glass Material System --- */
+@layer components {
+  /* Subpixel Glass Stability: Isolate stacking context and prevent subpixel shimmering during scrolling */
+  .glass-capsule,
+  .glass-panel,
+  .glass-card {
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+
+  /* Floating Navigation Capsule (0.20 alpha, 15px blur) */
+  .glass-capsule {
+    background: rgba(255, 255, 255, 0.20);
+    border: 1px solid rgba(0, 0, 0, 0.07);
+    box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.06), 0 2px 6px -1px rgba(0, 0, 0, 0.04);
+  }
+
+  html.dark .glass-capsule {
+    background: rgba(24, 25, 21, 0.20);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 4px 24px -2px rgba(0, 0, 0, 0.45), 0 2px 8px -1px rgba(0, 0, 0, 0.3);
+  }
+
+  /* Glass Panel for Main Overlays, Dropdowns & Modals */
+  .glass-panel {
+    background: rgba(255, 255, 255, 0.38);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    box-shadow: inset 0 1px 1px 0 rgba(255, 255, 255, 0.7), 0 12px 36px -4px rgba(0, 0, 0, 0.05);
+  }
+
+  html.dark .glass-panel {
+    background: rgba(22, 23, 19, 0.40);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: inset 0 1px 1px 0 rgba(255, 255, 255, 0.08), 0 12px 36px -4px rgba(0, 0, 0, 0.50);
+  }
+
+  /* Glass Card for Workspace Panels & Detail Tiles */
+  .glass-card {
+    background: rgba(255, 255, 255, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.50);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.5), 0 4px 16px -2px rgba(0, 0, 0, 0.03);
+  }
+
+  html.dark .glass-card {
+    background: rgba(22, 23, 19, 0.34);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08), 0 4px 20px -2px rgba(0, 0, 0, 0.35);
+  }
+
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    .glass-capsule {
+      -webkit-backdrop-filter: blur(15px);
+      backdrop-filter: blur(15px);
+    }
+    .glass-panel {
+      -webkit-backdrop-filter: blur(12px) saturate(160%);
+      backdrop-filter: blur(12px) saturate(160%);
+    }
+    .glass-card {
+      -webkit-backdrop-filter: blur(10px) saturate(150%);
+      backdrop-filter: blur(10px) saturate(150%);
+    }
+  }
+
+  /* Tactile Interactive Micro-Transforms */
+  .btn-interactive {
+    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease, opacity 0.18s ease;
+  }
+  .btn-interactive:hover:not(:disabled) {
+    transform: translateY(-1px) scale(1.015);
+  }
+  .btn-interactive:active:not(:disabled) {
+    transform: translateY(0.5px) scale(0.985);
+  }
+
+  /* Flat Action Buttons (Kiwi Inspired, Lemon Accent - Zero Glow, Crisp Silhouette) */
+  .btn-glass-primary,
+  .btn-flat-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.55rem 1.25rem;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    border-radius: 9999px;
+    background: #FBDB7B;
+    color: #1C1917;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    box-shadow: none;
+    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, opacity 0.15s ease;
+  }
+
+  .btn-glass-primary:hover:not(:disabled),
+  .btn-flat-primary:hover:not(:disabled) {
+    background: #F7D055;
+    transform: translateY(-1px);
+    box-shadow: none;
+  }
+
+  .btn-glass-primary:active:not(:disabled),
+  .btn-flat-primary:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+
+  .btn-glass-primary:disabled,
+  .btn-flat-primary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  html.dark .btn-glass-primary,
+  html.dark .btn-flat-primary {
+    background: #FBDB7B;
+    color: #121310;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: none;
+  }
+
+  html.dark .btn-glass-primary:hover:not(:disabled),
+  html.dark .btn-flat-primary:hover:not(:disabled) {
+    background: #F7D055;
+    box-shadow: none;
+  }
+
+  .btn-glass-secondary,
+  .btn-flat-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.55rem 1.15rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    border-radius: 9999px;
+    background: rgba(0, 0, 0, 0.04);
+    color: #1C1917;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    box-shadow: none;
+    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
+  }
+
+  .btn-glass-secondary:hover:not(:disabled),
+  .btn-flat-secondary:hover:not(:disabled) {
+    background: rgba(0, 0, 0, 0.08);
+    transform: translateY(-1px);
+  }
+
+  .btn-glass-secondary:active:not(:disabled),
+  .btn-flat-secondary:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+
+  html.dark .btn-glass-secondary,
+  html.dark .btn-flat-secondary {
+    background: rgba(255, 255, 255, 0.06);
+    color: #F3F4F1;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: none;
+  }
+
+  html.dark .btn-glass-secondary:hover:not(:disabled),
+  html.dark .btn-flat-secondary:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  /* Two-Layer Focus Ring (Section 5.1 & 5.3) */
+  .focus-ring:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #FBDB7B;
+  }
+  html.dark .focus-ring:focus-visible {
+    box-shadow: 0 0 0 2px #181915, 0 0 0 4px #FBDB7B;
+  }
+
+  /* Modern Minimalist Glass-Blending Scrollbars (Unobtrusive & Refined) */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(0, 0, 0, 0.16) transparent;
+  }
+
+  html.dark * {
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: rgba(0, 0, 0, 0.14);
+    border-radius: 9999px;
+    border: 1.5px solid transparent;
+    background-clip: padding-box;
+    transition: background-color 0.2s ease;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(0, 0, 0, 0.28);
+  }
+
+  html.dark ::-webkit-scrollbar-thumb {
+    background-color: rgba(255, 255, 255, 0.16);
+    border: 1.5px solid transparent;
+    background-clip: padding-box;
+  }
+
+  html.dark ::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(255, 255, 255, 0.30);
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  .scrollbar-clean::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  .scrollbar-clean::-webkit-scrollbar-thumb {
+    background-color: rgba(0, 0, 0, 0.14);
+    border-radius: 999px;
+  }
+  html.dark .scrollbar-clean::-webkit-scrollbar-thumb {
+    background-color: rgba(255, 255, 255, 0.16);
+  }
+
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+  .scrollbar-none {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}

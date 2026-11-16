@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Lemon Desktop Intelligence</title>
+  <style>
+    body {
+      width: 260px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: 16px;
+      background: #181915;
+      color: #F3F4F1;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 9999px;
+      background: rgba(251, 219, 123, 0.15);
+      color: #FBDB7B;
+    }
+    .status {
+      font-size: 13px;
+      margin-bottom: 8px;
+      color: #A8A29E;
+    }
+    .info {
+      font-size: 12px;
+      word-break: break-all;
+      background: rgba(255, 255, 255, 0.05);
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <strong style="color: #FBDB7B; font-size: 16px;">Lemon</strong>
+    <span class="badge">Local-First</span>
+  </div>
+  <div class="status" id="conn-status">Connecting to local Lemon...</div>
+  <div class="info" id="active-url">Active tab tracking enabled.</div>
+  <script src="popup.js"></script>
+</body>
+</html>

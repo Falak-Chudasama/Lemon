@@ -1,0 +1,814 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { api } from '../lib/api'
+import { playEnter, playFailed, playNotification } from '../lib/sound'
+import { useToast } from '../components/ui/ToastProvider'
+import { PageShell } from '../components/layout/PageShell'
+import {
+  Shield,
+  ShieldCheck,
+  ShieldAlert,
+  Moon,
+  Trash2,
+  Plus,
+  RefreshCw,
+  Globe,
+  Radio,
+  Lock,
+  Check,
+  Server,
+  Zap,
+  X,
+  Clock,
+  Undo2,
+} from 'lucide-react'
+
+interface UpstreamPreset {
+  id: string
+  name: string
+  hostname: string
+  primary_ip: string
+  secondary_ip: string
+  category: string
+  description: string
+}
+
+export default function ShieldView() {
+  const { showToast } = useToast()
+  const [loading, setLoading] = useState(true)
+  const [status, setStatus] = useState<any>(null)
+  const [rules, setRules] = useState<any[]>([])
+  const [queries, setQueries] = useState<any[]>([])
+  const [upstreamsData, setUpstreamsData] = useState<any>(null)
+
+  // Upstream state
+  const [selectedShieldId, setSelectedShieldId] = useState('adguard_family')
+  const [customShieldIp, setCustomShieldIp] = useState('')
+  const [alwaysOnEnabled, setAlwaysOnEnabled] = useState(true)
+  const [selectedAlwaysOnId, setSelectedAlwaysOnId] = useState('adguard_default')
+  const [customAlwaysOnIp, setCustomAlwaysOnIp] = useState('')
+  const [savingUpstream, setSavingUpstream] = useState(false)
+
+  // Rule creation state & Passcode verification
+  const [newDomain, setNewDomain] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [showPasscodeModal, setShowPasscodeModal] = useState(false)
+  const [passcode, setPasscode] = useState('')
+  const [pendingDomainToBlock, setPendingDomainToBlock] = useState('')
+
+  // 30-day pending removal state cache (persisted locally so timers continue seamlessly)
+  const [pendingRemovals, setPendingRemovals] = useState<Record<string, { requestId: number; effectiveAt: number }>>(() => {
+    try {
+      const saved = localStorage.getItem('lemon_pending_removals')
+      return saved ? JSON.parse(saved) : {}
+    } catch {
+      return {}
+    }
+  })
+
+  function format30DayCountdown(totalSeconds: number): string {
+    if (totalSeconds <= 0) return 'Matured (pending purge)'
+    const d = Math.floor(totalSeconds / 86400)
+    const h = Math.floor((totalSeconds % 86400) / 3600)
+    const m = Math.floor((totalSeconds % 3600) / 60)
+    const s = Math.floor(totalSeconds % 60)
+    if (d > 0) return `${d}d ${h}h ${m}m ${s}s`
+    if (h > 0) return `${h}h ${m}m ${s}s`
+    if (m > 0) return `${m}m ${s}s`
+    return `${s}s`
+  }
+
+  // Lock background body scroll whenever passcode modal is open to ensure consistent blur
+  useEffect(() => {
+    if (showPasscodeModal) {
+      const prevOverflow = document.body.style.overflow
+      document.body.style.overflow = 'hidden'
+      return () => {
+        document.body.style.overflow = prevOverflow
+      }
+    }
+  }, [showPasscodeModal])
+
+  const loadData = async () => {
+    try {
+      const [statusRes, rulesRes, queriesRes, upstreamsRes] = await Promise.all([
+        api.getDnsStatus().catch(() => null),
+        api.getDomainRules().catch(() => []),
+        api.getDnsQueries(20).catch(() => []),
+        api.getUpstreams().catch(() => null),
+      ])
+
+      if (statusRes) setStatus(statusRes)
+      if (Array.isArray(rulesRes)) setRules(rulesRes)
+      if (Array.isArray(queriesRes)) setQueries(queriesRes)
+      if (upstreamsRes) {
+        setUpstreamsData(upstreamsRes)
+        if (upstreamsRes.shield_upstream?.id) {
+          setSelectedShieldId(upstreamsRes.shield_upstream.id)
+          setCustomShieldIp(upstreamsRes.shield_upstream.custom_val || '')
+        }
+        if (typeof upstreamsRes.always_on_enabled === 'boolean') {
+          setAlwaysOnEnabled(upstreamsRes.always_on_enabled)
+        }
+        if (upstreamsRes.always_on_upstream?.id) {
+          setSelectedAlwaysOnId(upstreamsRes.always_on_upstream.id)
+          setCustomAlwaysOnIp(upstreamsRes.always_on_upstream.custom_val || '')
+        }
+      }
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadData()
+    const timer = setInterval(loadData, 5000)
+    const tickTimer = setInterval(() => {
+      setRules((prev) =>
+        prev.map((r) => {
+          if (r.pending_removal && r.pending_removal.seconds_remaining > 0) {
+            return {
+              ...r,
+              pending_removal: {
+                ...r.pending_removal,
+                seconds_remaining: Math.max(0, r.pending_removal.seconds_remaining - 1),
+              },
+            }
+          }
+          return r
+        })
+      )
+    }, 1000)
+    return () => {
+      clearInterval(timer)
+      clearInterval(tickTimer)
+    }
+  }, [])
+
+  const isDnsOn = Boolean(status?.dns_enabled)
+
+  const handleToggleDns = async () => {
+    playEnter()
+    const willBeOn = !isDnsOn
+    setStatus((prev: any) => (prev ? { ...prev, dns_enabled: willBeOn } : prev))
+
+    try {
+      if (isDnsOn) {
+        const res = await api.disableDns()
+        if (res.success) {
+          showToast(res.message || 'DNS Shield paused.', 'info')
+        } else {
+          playFailed()
+          setStatus((prev: any) => (prev ? { ...prev, dns_enabled: true } : prev))
+          showToast(res.message || 'Cannot pause DNS Shield while active policies are enforced.', 'error')
+        }
+      } else {
+        const res = await api.enableDns()
+        showToast(res.message || 'DNS Shield active on 127.0.0.6:53.', 'success')
+      }
+      loadData()
+    } catch (e: any) {
+      playFailed()
+      setStatus((prev: any) => (prev ? { ...prev, dns_enabled: isDnsOn } : prev))
+      showToast(e.message || 'Operation failed', 'error')
+    }
+  }
+
+  const handleSaveUpstreams = async (
+    newShieldId: string,
+    newShieldCustom: string,
+    newAlwaysOn: boolean,
+    newAlwaysOnId: string,
+    newAlwaysOnCustom: string
+  ) => {
+    setSavingUpstream(true)
+    playEnter()
+    try {
+      const res = await api.updateUpstreams({
+        shield_upstream_id: newShieldId,
+        shield_upstream_custom: newShieldCustom,
+        always_on_enabled: newAlwaysOn,
+        always_on_upstream_id: newAlwaysOnId,
+        always_on_upstream_custom: newAlwaysOnCustom,
+      })
+      setUpstreamsData(res)
+      showToast('Upstream DNS configuration updated.', 'success')
+      loadData()
+    } catch (e: any) {
+      playFailed()
+      showToast(e.message || 'Failed to update upstreams', 'error')
+    } finally {
+      setSavingUpstream(false)
+    }
+  }
+
+  const handleInitiateAddRule = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newDomain.trim()) return
+    const clean = newDomain.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0]
+    setPendingDomainToBlock(clean)
+    setPasscode('')
+    setShowPasscodeModal(true)
+  }
+
+  const handleConfirmAddRule = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (passcode !== '150805') {
+      playFailed()
+      showToast('Invalid passcode. Passcode 150805 required.', 'error')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const res = await api.addDomainRule(pendingDomainToBlock, 'BLOCK', passcode)
+      playEnter()
+      showToast(`Blocked ${pendingDomainToBlock}.`, 'success')
+      setNewDomain('')
+      setShowPasscodeModal(false)
+      loadData()
+    } catch (e: any) {
+      playFailed()
+      showToast(e.message || 'Failed to add rule', 'error')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleDeleteRule = async (rule: any) => {
+    try {
+      const res = await api.deleteDomainRule(rule.id)
+      if (res.queued) {
+        playNotification()
+        showToast(`Removal of ${rule.domain} queued with mandatory 30-day delay.`, 'warning')
+        setPendingRemovals((prev) => {
+          const next = {
+            ...prev,
+            [rule.domain]: {
+              requestId: res.request_id || 1,
+              effectiveAt: res.effective_at_utc || (Math.floor(Date.now() / 1000) + 2592000),
+            },
+          }
+          try {
+            localStorage.setItem('lemon_pending_removals', JSON.stringify(next))
+          } catch {}
+          return next
+        })
+      } else {
+        playEnter()
+        showToast(`Unblocked ${rule.domain}.`, 'success')
+      }
+      loadData()
+    } catch (e: any) {
+      playFailed()
+      showToast(e.message || 'Failed to remove domain', 'error')
+    }
+  }
+
+  const handleCancelRemoval = async (requestId: number, domain: string) => {
+    try {
+      await api.cancelDomainChangeRequest(requestId).catch(() => null)
+      setPendingRemovals((prev) => {
+        const next = { ...prev }
+        delete next[domain]
+        try {
+          localStorage.setItem('lemon_pending_removals', JSON.stringify(next))
+        } catch {}
+        return next
+      })
+      playEnter()
+      showToast(`Removal cancelled — ${domain} remains strictly blocked.`, 'info')
+      loadData()
+    } catch (e: any) {
+      playFailed()
+      showToast(e.message || 'Failed to cancel removal', 'error')
+    }
+  }
+
+  const isBlackout = status?.blackout?.active
+  const presets: UpstreamPreset[] = upstreamsData?.presets || []
+  const shieldUpstream = upstreamsData?.shield_upstream || {
+    name: 'AdGuard Family',
+    hostname: 'family.adguard-dns.com',
+  }
+  const alwaysOnUpstream = upstreamsData?.always_on_upstream || {
+    name: 'AdGuard Standard',
+    hostname: 'dns.adguard-dns.com',
+  }
+
+  return (
+    <PageShell
+      title="DNS Shield"
+      description="Local network firewall, threat filtering, and configurable ad/tracker proof upstream resolvers."
+      icon={<Shield className="h-5 w-5 text-stone-800 dark:text-stone-200" />}
+      actions={
+        <button
+          onClick={() => {
+            playEnter()
+            loadData()
+          }}
+          disabled={loading}
+          aria-label="Refresh shield data"
+          title="Refresh"
+          className="p-2 rounded-xl glass-card hover:bg-stone-500/10 text-stone-600 dark:text-stone-300 transition btn-interactive"
+        >
+          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-lemon' : ''}`} />
+        </button>
+      }
+    >
+      {/* 1. Master Protection Card with Kinetic Switch & Upstream Status */}
+      <div className="glass-panel rounded-2xl p-5 sm:p-6 shadow-soft flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+        <div className="flex items-start gap-4">
+          <div
+            className={`h-11 w-11 rounded-xl flex items-center justify-center shrink-0 shadow-2xs transition-colors duration-300 ${
+              isDnsOn
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                : 'glass-card text-stone-400'
+            }`}
+          >
+            {isDnsOn ? <ShieldCheck className="h-5 w-5" /> : <ShieldAlert className="h-5 w-5" />}
+          </div>
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-lg sm:text-xl font-extrabold text-stone-900 dark:text-stone-50 font-sans">
+                {isDnsOn ? 'DNS Shield Active' : 'DNS Shield Paused'}
+              </h2>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                  isDnsOn
+                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-stone-500/10 text-stone-500 dark:text-stone-400'
+                }`}
+              >
+                {isDnsOn ? 'Filtering' : 'Paused'}
+              </span>
+            </div>
+            <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 font-sans">
+              {isDnsOn
+                ? `Active on 127.0.0.6:53. Filtering locally and forwarding to ${shieldUpstream.name} (${shieldUpstream.hostname || shieldUpstream.primary_ip}).`
+                : alwaysOnEnabled
+                ? `DNS Shield paused. System network adapter is continuously protected by Always-On Upstream: ${alwaysOnUpstream.name} (${alwaysOnUpstream.hostname || alwaysOnUpstream.primary_ip}).`
+                : 'DNS protection is paused. Network traffic resolves via standard DHCP.'}
+            </p>
+          </div>
+        </div>
+
+        {/* Clean Smooth Kinetic Toggle Switch */}
+        <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
+          <span className="text-xs font-bold text-stone-500 uppercase tracking-wider font-sans">
+            {isDnsOn ? 'SHIELD ON' : 'SHIELD OFF'}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isDnsOn}
+            onClick={handleToggleDns}
+            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+              isDnsOn ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
+            }`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-6 w-6 rounded-full bg-white dark:bg-stone-900 shadow-sm transform transition ease-in-out duration-200 ${
+                isDnsOn ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+      </div>
+
+      {/* Night Blackout Alert */}
+      {isBlackout && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-between text-xs sm:text-sm">
+          <div className="flex items-center gap-2.5 text-amber-800 dark:text-amber-200 font-medium">
+            <Moon className="h-4.5 w-4.5 shrink-0 text-amber-600" />
+            <span>
+              <strong>Night Blackout Active</strong> ({status.blackout.start} - {status.blackout.end}). DNS protection is strictly locked on.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Configurable Upstream DNS Resolvers Card */}
+      <div className="glass-card rounded-2xl p-5 sm:p-6 shadow-soft space-y-5">
+        <div className="flex items-center gap-3">
+          <div className="h-9 w-9 rounded-xl glass-panel flex items-center justify-center text-amber-500 shadow-2xs">
+            <Server className="h-4.5 w-4.5" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-stone-900 dark:text-stone-50 font-sans">
+              Upstream DNS Resolvers
+            </h2>
+          </div>
+        </div>
+
+        {/* Section A: DNS Shield Upstream (Active when Shield is ON) */}
+        <div className="space-y-3 pt-1 border-t border-stone-200/50 dark:border-stone-800/50">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-lemon" />
+            <h3 className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100 font-sans">
+              DNS Shield Upstream (Active when Shield is ON)
+            </h3>
+          </div>
+
+          {/* Upstream Cards: Selected card is monochrome black/white (No Accent Color) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {presets.map((preset) => {
+              const isSelected = selectedShieldId === preset.id
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedShieldId(preset.id)
+                    handleSaveUpstreams(
+                      preset.id,
+                      customShieldIp,
+                      alwaysOnEnabled,
+                      selectedAlwaysOnId,
+                      customAlwaysOnIp
+                    )
+                  }}
+                  className={`p-3.5 rounded-xl text-left transition flex flex-col justify-between ${
+                    isSelected
+                      ? 'bg-stone-900 text-white shadow-xs border border-stone-900 dark:bg-white dark:text-stone-950 dark:border-white'
+                      : 'glass-panel text-stone-800 dark:text-stone-200 hover:border-stone-400/50'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className={`text-xs sm:text-sm font-bold font-sans ${isSelected ? 'text-white dark:text-stone-950' : 'text-stone-900 dark:text-stone-100'}`}>
+                        {preset.name}
+                      </span>
+                      {isSelected && <Check className="h-4 w-4 text-white dark:text-stone-950" />}
+                    </div>
+                    <p className={`text-[11px] mt-1 leading-snug ${isSelected ? 'text-stone-300 dark:text-stone-700' : 'text-stone-500 dark:text-stone-400'}`}>
+                      {preset.description}
+                    </p>
+                  </div>
+                  <div className={`text-[11px] font-mono mt-2.5 ${isSelected ? 'text-stone-400 dark:text-stone-500 font-semibold' : 'text-stone-400'}`}>
+                    {preset.hostname}
+                  </div>
+                </button>
+              )
+            })}
+
+            {/* Custom Shield Option */}
+            <div
+              className={`p-3.5 rounded-xl text-left transition flex flex-col justify-between ${
+                selectedShieldId === 'custom'
+                  ? 'bg-stone-900 text-white shadow-xs border border-stone-900 dark:bg-white dark:text-stone-950 dark:border-white'
+                  : 'glass-panel text-stone-800 dark:text-stone-200'
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className={`text-xs sm:text-sm font-bold font-sans ${selectedShieldId === 'custom' ? 'text-white dark:text-stone-950' : 'text-stone-900 dark:text-stone-100'}`}>
+                    Custom Upstream
+                  </span>
+                  {selectedShieldId === 'custom' && <Check className="h-4 w-4 text-white dark:text-stone-950" />}
+                </div>
+                <input
+                  type="text"
+                  placeholder="e.g. family.adguard-dns.com"
+                  value={customShieldIp}
+                  onChange={(e) => setCustomShieldIp(e.target.value)}
+                  onBlur={() => {
+                    if (selectedShieldId === 'custom') {
+                      handleSaveUpstreams(
+                        'custom',
+                        customShieldIp,
+                        alwaysOnEnabled,
+                        selectedAlwaysOnId,
+                        customAlwaysOnIp
+                      )
+                    }
+                  }}
+                  onFocus={() => setSelectedShieldId('custom')}
+                  className={`mt-2 w-full px-2.5 py-1.5 rounded-lg text-xs font-mono border focus:outline-none ${
+                    selectedShieldId === 'custom'
+                      ? 'bg-white/10 text-white dark:bg-stone-100 dark:text-stone-900 border-stone-700 dark:border-stone-300'
+                      : 'bg-stone-500/10 text-stone-900 dark:text-stone-100 border-black/[0.08] dark:border-white/[0.08]'
+                  }`}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedShieldId('custom')
+                  handleSaveUpstreams(
+                    'custom',
+                    customShieldIp,
+                    alwaysOnEnabled,
+                    selectedAlwaysOnId,
+                    customAlwaysOnIp
+                  )
+                }}
+                className={`mt-2 text-xs font-bold ${
+                  selectedShieldId === 'custom' ? 'text-stone-300 dark:text-stone-700 underline' : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                Apply Custom Upstream
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Section B: Always-On Baseline Upstream */}
+        <div className="space-y-3 pt-3 border-t border-stone-200/50 dark:border-stone-800/50">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className={`h-2 w-2 rounded-full ${alwaysOnEnabled ? 'bg-emerald-500' : 'bg-stone-400'}`} />
+              <h3 className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100 font-sans">
+                Always-On Baseline Upstream (Active when Shield is OFF)
+              </h3>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={alwaysOnEnabled}
+              onClick={() => {
+                const nextVal = !alwaysOnEnabled
+                setAlwaysOnEnabled(nextVal)
+                handleSaveUpstreams(
+                  selectedShieldId,
+                  customShieldIp,
+                  nextVal,
+                  selectedAlwaysOnId,
+                  customAlwaysOnIp
+                )
+              }}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                alwaysOnEnabled ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white dark:bg-stone-900 shadow-sm transform transition ease-in-out duration-200 ${
+                  alwaysOnEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          {alwaysOnEnabled && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
+              {presets.map((preset) => {
+                const isSelected = selectedAlwaysOnId === preset.id
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedAlwaysOnId(preset.id)
+                      handleSaveUpstreams(
+                        selectedShieldId,
+                        customShieldIp,
+                        alwaysOnEnabled,
+                        preset.id,
+                        customAlwaysOnIp
+                      )
+                    }}
+                    className={`p-3.5 rounded-xl text-left transition flex flex-col justify-between ${
+                      isSelected
+                        ? 'bg-stone-900 text-white shadow-xs border border-stone-900 dark:bg-white dark:text-stone-950 dark:border-white'
+                        : 'glass-panel text-stone-800 dark:text-stone-200 hover:border-stone-400/50'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className={`text-xs sm:text-sm font-bold font-sans ${isSelected ? 'text-white dark:text-stone-950' : 'text-stone-900 dark:text-stone-100'}`}>
+                          {preset.name}
+                        </span>
+                        {isSelected && <Check className="h-4 w-4 text-white dark:text-stone-950" />}
+                      </div>
+                      <p className={`text-[11px] mt-1 leading-snug ${isSelected ? 'text-stone-300 dark:text-stone-700' : 'text-stone-500 dark:text-stone-400'}`}>
+                        {preset.description}
+                      </p>
+                    </div>
+                    <div className={`text-[11px] font-mono mt-2.5 ${isSelected ? 'text-stone-400 dark:text-stone-500 font-semibold' : 'text-stone-400'}`}>
+                      {preset.hostname}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 3. Custom Blocked Domains Section */}
+      <div className="glass-card rounded-2xl p-5 sm:p-6 shadow-soft space-y-4">
+        <div>
+          <h3 className="text-sm sm:text-base font-bold text-stone-900 dark:text-stone-100 font-sans">
+            Custom Blocked Domains
+          </h3>
+        </div>
+
+        {/* Add Domain Form */}
+        <form onSubmit={handleInitiateAddRule} className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Globe className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <input
+              type="text"
+              value={newDomain}
+              onChange={(e) => setNewDomain(e.target.value)}
+              placeholder="e.g. reddit.com, twitter.com"
+              className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-stone-500/5 dark:bg-stone-500/10 border border-black/[0.06] dark:border-white/[0.08] text-xs sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-stone-900 dark:focus:ring-stone-100 transition"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={!newDomain.trim()}
+            className="btn-flat-primary py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Block Domain</span>
+          </button>
+        </form>
+
+        {/* Blocked Domains List with 30-Day Mandatory Delay Countdown */}
+        {rules.length === 0 ? (
+          <div className="py-8 text-center text-xs text-stone-400 font-sans">
+            No custom domains blocked yet. Add a domain above to block it locally.
+          </div>
+        ) : (
+          <div className="space-y-2 pt-1">
+            {rules.map((rule) => {
+              const serverPending = rule.pending_removal
+              const localPending = pendingRemovals[rule.domain]
+              const isPendingRemoval = Boolean(serverPending || localPending)
+              const requestId = serverPending?.request_id || localPending?.requestId || 1
+              const secondsLeft = serverPending
+                ? serverPending.seconds_remaining
+                : localPending
+                ? Math.max(0, localPending.effectiveAt - Math.floor(Date.now() / 1000))
+                : 0
+
+              return (
+                <div
+                  key={rule.id}
+                  className={`p-3 rounded-xl flex items-center justify-between gap-3 transition ${
+                    isPendingRemoval
+                      ? 'bg-amber-500/10 border border-amber-500/30 dark:bg-amber-500/5 dark:border-amber-500/20'
+                      : 'glass-panel'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`h-2 w-2 rounded-full shrink-0 ${
+                        isPendingRemoval ? 'bg-amber-500 animate-pulse' : 'bg-red-500'
+                      }`}
+                    />
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-xs sm:text-sm font-bold font-mono text-stone-900 dark:text-stone-100 truncate">
+                        {rule.domain}
+                      </span>
+                      {isPendingRemoval && (
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <Clock className="h-3 w-3 text-amber-600 dark:text-amber-400 animate-pulse shrink-0" />
+                          <span className="text-[11px] font-mono font-medium text-amber-700 dark:text-amber-300">
+                            Removal in {format30DayCountdown(secondsLeft)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {isPendingRemoval ? (
+                    <button
+                      type="button"
+                      onClick={() => handleCancelRemoval(requestId, rule.domain)}
+                      className="px-3 py-1.5 rounded-lg bg-stone-900 text-white dark:bg-white dark:text-stone-900 text-xs font-bold hover:opacity-90 transition shadow-2xs shrink-0 flex items-center gap-1.5"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      <span>Cancel (Keep Domain)</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRule(rule)}
+                      title="Remove domain"
+                      aria-label={`Delete ${rule.domain}`}
+                      className="p-1.5 rounded-lg hover:bg-stone-500/10 text-stone-400 hover:text-red-500 transition"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Passcode Modal for Adding Domain - Kiwi Style Glass Modal with Full-Screen Portal */}
+      {showPasscodeModal &&
+        createPortal(
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
+            {/* 100% Seamless Full-Viewport Dark Frosted Glass Backdrop */}
+            <div
+              className="absolute inset-0 bg-stone-950/50 backdrop-blur-md transition-opacity cursor-pointer"
+              onClick={() => setShowPasscodeModal(false)}
+            />
+            <div className="relative z-10 w-full max-w-sm rounded-[2rem] glass-card p-6 shadow-lift border border-black/[0.08] dark:border-white/[0.08] space-y-5 animate-scale-in">
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="h-9 w-9 rounded-full glass-card flex items-center justify-center text-stone-900 dark:text-stone-100 shadow-2xs shrink-0">
+                    <Lock className="h-4.5 w-4.5" />
+                  </div>
+                  <div>
+                    <h3 className="font-heading text-base font-bold text-stone-900 dark:text-stone-100 leading-snug">
+                      Authorization Required
+                    </h3>
+                    <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                      Enter passcode to block <span className="font-mono font-semibold text-stone-800 dark:text-stone-200">{pendingDomainToBlock}</span>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPasscodeModal(false)}
+                  className="p-1.5 rounded-full text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-500/10 transition"
+                  aria-label="Close"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Form with 6-Digit PIN Cells */}
+              <form id="passcode-form" onSubmit={handleConfirmAddRule} className="space-y-5">
+                <div
+                  className="relative flex justify-center py-2 cursor-text"
+                  onClick={() => {
+                    const input = document.getElementById('passcode-hidden-input')
+                    input?.focus()
+                  }}
+                >
+                  <input
+                    id="passcode-hidden-input"
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    value={passcode}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/\D/g, '').slice(0, 6)
+                      setPasscode(val)
+                      if (val.length === 6) {
+                        setTimeout(() => {
+                          const form = document.getElementById('passcode-form') as HTMLFormElement
+                          if (form) form.requestSubmit()
+                        }, 60)
+                      }
+                    }}
+                    autoFocus
+                    className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                    autoComplete="off"
+                  />
+                  <div className="flex items-center gap-2 sm:gap-2.5">
+                    {[0, 1, 2, 3, 4, 5].map((i) => {
+                      const digit = passcode[i]
+                      const isFocused = passcode.length === i
+                      return (
+                        <div
+                          key={i}
+                          className={`h-12 w-10 sm:h-13 sm:w-11 rounded-xl flex items-center justify-center font-mono font-bold text-base sm:text-lg transition-all duration-150 select-none ${
+                            digit
+                              ? 'bg-stone-900 text-white dark:bg-white dark:text-stone-950 shadow-2xs'
+                              : isFocused
+                              ? 'bg-stone-500/10 ring-2 ring-stone-900 dark:ring-white shadow-xs'
+                              : 'bg-stone-500/5 dark:bg-stone-500/15 border border-stone-200 dark:border-stone-800 text-stone-400 dark:text-stone-600'
+                          }`}
+                        >
+                          {digit ? '●' : isFocused ? <span className="animate-pulse font-normal">|</span> : <span className="opacity-30 text-xs">●</span>}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Action Buttons */}
+                <div className="flex items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasscodeModal(false)}
+                    className="px-4 py-2 rounded-full text-xs font-semibold text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-500/10 transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting || passcode.length < 6}
+                    className="px-5 py-2.5 rounded-full bg-stone-900 text-white dark:bg-white dark:text-stone-950 text-xs font-bold shadow-xs hover:opacity-90 disabled:opacity-40 transition btn-interactive"
+                  >
+                    {submitting ? 'Verifying...' : 'Confirm'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+    </PageShell>
+  )
+}
