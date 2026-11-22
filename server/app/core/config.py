@@ -1,15 +1,53 @@
 """
 Lemon Desktop Configuration.
 Manages file paths, server addresses, DNS settings, and default parameters.
+Moves SQLite WAL and dynamic icon caches out of OneDrive to %LOCALAPPDATA% to prevent lock contention.
 """
+import os
+import shutil
 from pathlib import Path
 from pydantic_settings import BaseSettings
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-STORAGE_DIR = PROJECT_ROOT / "storage"
+
+# Resolve non-OneDrive local storage directory
+LOCAL_APPDATA = os.environ.get("LOCALAPPDATA")
+if LOCAL_APPDATA:
+    LEMON_DATA_DIR = Path(LOCAL_APPDATA) / "Basket" / "lemon"
+else:
+    LEMON_DATA_DIR = Path.home() / "AppData" / "Local" / "Basket" / "lemon"
+
+STORAGE_DIR = LEMON_DATA_DIR
+ICONS_CACHE_DIR = LEMON_DATA_DIR / "icons"
 DATA_DIR = PROJECT_ROOT / "data" / "blocklists"
+
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+ICONS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# Safe one-time migration from OneDrive project storage to %LOCALAPPDATA%
+OLD_DB_PATH = PROJECT_ROOT / "storage" / "lemon.db"
+NEW_DB_PATH = STORAGE_DIR / "lemon.db"
+if not NEW_DB_PATH.exists() and OLD_DB_PATH.exists():
+    try:
+        shutil.copy2(OLD_DB_PATH, NEW_DB_PATH)
+        for ext in ["-wal", "-shm"]:
+            old_f = PROJECT_ROOT / "storage" / f"lemon.db{ext}"
+            new_f = STORAGE_DIR / f"lemon.db{ext}"
+            if old_f.exists():
+                shutil.copy2(old_f, new_f)
+    except Exception:
+        pass
+
+OLD_ICONS_DIR = PROJECT_ROOT / "storage" / "icons"
+if OLD_ICONS_DIR.exists():
+    try:
+        for icon_file in OLD_ICONS_DIR.glob("*.png"):
+            dest_file = ICONS_CACHE_DIR / icon_file.name
+            if not dest_file.exists():
+                shutil.copy2(icon_file, dest_file)
+    except Exception:
+        pass
 
 class Settings(BaseSettings):
     # Service Network Bindings
@@ -22,13 +60,22 @@ class Settings(BaseSettings):
     UPSTREAM_DNS_SECONDARY: str = "9.9.9.9"
 
     # Database
-    DATABASE_PATH: Path = STORAGE_DIR / "lemon.db"
-    DATABASE_URL: str = f"sqlite+aiosqlite:///{STORAGE_DIR / 'lemon.db'}"
+    DATABASE_PATH: Path = NEW_DB_PATH
+    DATABASE_URL: str = f"sqlite+aiosqlite:///{NEW_DB_PATH.as_posix()}"
+    ICONS_DIR: Path = ICONS_CACHE_DIR
 
     # Activity Intelligence Defaults
     URL_GENERALIZATION_THRESHOLD_SECONDS: int = 300  # 5 minutes
     TAB_TITLE_PERSISTENCE_THRESHOLD_SECONDS: int = 300  # 5 minutes
     IDLE_TIMEOUT_SECONDS: int = 180  # 3 minutes
+
+    # Collector Selection
+    # If True, spawns collector.py as companion if native C# collector is not running
+    ENABLE_PYTHON_COLLECTOR: bool = True
+
+    # SafeSearch & Content Filtering
+    SAFE_SEARCH_ENABLED: bool = True
+    YOUTUBE_RESTRICTED_ENABLED: bool = False
 
     # Blackout Mandatory Schedule (23:00 to 06:00)
     BLACKOUT_START_HOUR: int = 23
@@ -61,10 +108,13 @@ class Settings(BaseSettings):
         "http://127.0.0.6:10000",
         "http://127.0.0.6:5173",
         "http://127.0.0.6:5050",
+        "http://127.0.0.6:5080",
         "http://localhost:5173",
         "http://localhost:10000",
+        "http://localhost:5080",
         "http://127.0.0.1:5173",
         "http://127.0.0.1:10000",
+        "http://127.0.0.1:5080",
         "https://basket.jam",
         "http://basket.jam",
     ]

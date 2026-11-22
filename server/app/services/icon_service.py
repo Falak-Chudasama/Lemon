@@ -1,16 +1,30 @@
+"""
+Lemon Windows Icon Extraction Service.
+Locates Windows application executables and extracts 32-bit PNG icons via .NET System.Drawing.
+Runs all Win32 / PowerShell inspection in threadpools/async workers with strict timeouts
+to ensure icon resolution never stalls the FastAPI event loop or DNS packet processing.
+"""
 import os
 import shutil
 import subprocess
 import winreg
 import ctypes
 import ctypes.wintypes
+import asyncio
+import logging
 from typing import Optional
+from pathlib import Path
+from app.core.config import settings
 
-kernel32 = ctypes.windll.kernel32
+logger = logging.getLogger("lemon.icon_service")
+
+kernel32 = ctypes.windll.kernel32 if os.name == "nt" else None
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
-CACHE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "storage", "icons"))
-CLIENT_ICONS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "client", "public", "icons", "apps"))
+CACHE_DIR = str(settings.ICONS_DIR)
+CLIENT_ICONS_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "client", "public", "icons", "apps")
+)
 BASKET_ICONS_DIR = r"C:\Users\ADMIN\OneDrive\CODES\Projects\Projects\Basket\client\dist\icons\apps"
 
 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -28,16 +42,23 @@ class WindowsIconService:
 
     @classmethod
     def find_executable(cls, app_or_proc_name: str) -> Optional[str]:
+        if os.name != "nt" or not kernel32:
+            return None
+
         name = app_or_proc_name.strip()
         if not name:
             return None
-        
+
         base = cls.normalize_name(name)
         exe_name = base + ".exe"
 
         # 1. Search running processes via tasklist & QueryFullProcessImageNameW
         try:
-            out = subprocess.check_output(['tasklist', '/FO', 'CSV'], stderr=subprocess.DEVNULL).decode('latin1', errors='ignore')
+            out = subprocess.check_output(
+                ['tasklist', '/FO', 'CSV'],
+                stderr=subprocess.DEVNULL,
+                timeout=2
+            ).decode('latin1', errors='ignore')
             for line in out.splitlines()[1:]:
                 parts = [p.strip('\"') for p in line.split('\",\"')]
                 if len(parts) >= 2:
@@ -51,8 +72,8 @@ class WindowsIconService:
                                 size = ctypes.wintypes.DWORD(1024)
                                 if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
                                     path = buf.value
+                                    kernel32.CloseHandle(h)
                                     if os.path.exists(path):
-                                        kernel32.CloseHandle(h)
                                         return path
                                 kernel32.CloseHandle(h)
                         except Exception:
@@ -93,7 +114,6 @@ class WindowsIconService:
                         target_exe = os.path.join(entry.path, exe_name)
                         if os.path.exists(target_exe):
                             return target_exe
-                        # Check subfolder
                         sub_target = os.path.join(entry.path, base, exe_name)
                         if os.path.exists(sub_target):
                             return sub_target
@@ -108,7 +128,11 @@ class WindowsIconService:
 
         # 6. Check where.exe
         try:
-            res = subprocess.check_output(['where.exe', exe_name], stderr=subprocess.DEVNULL).decode('latin1', errors='ignore').splitlines()
+            res = subprocess.check_output(
+                ['where.exe', exe_name],
+                stderr=subprocess.DEVNULL,
+                timeout=2
+            ).decode('latin1', errors='ignore').splitlines()
             if res and os.path.exists(res[0].strip()):
                 return res[0].strip()
         except Exception:
@@ -120,23 +144,29 @@ class WindowsIconService:
     def get_or_extract_icon(cls, app_or_proc_name: str) -> Optional[str]:
         if not app_or_proc_name:
             return None
-        
+
         base = cls.normalize_name(app_or_proc_name)
         cached_file = os.path.join(CACHE_DIR, f"{base}.png")
-        
+
         # 1. Return cached file if exists and valid
         if os.path.exists(cached_file) and os.path.getsize(cached_file) > 100:
             return cached_file
-        
+
         # 2. Check if already present in CLIENT_ICONS_DIR
         client_file = os.path.join(CLIENT_ICONS_DIR, f"{base}.png")
         if os.path.exists(client_file) and os.path.getsize(client_file) > 100:
-            shutil.copy(client_file, cached_file)
+            try:
+                shutil.copy(client_file, cached_file)
+            except Exception:
+                pass
             return cached_file
-            
+
         client_lower_file = os.path.join(CLIENT_ICONS_DIR, f"{base.lower()}.png")
         if os.path.exists(client_lower_file) and os.path.getsize(client_lower_file) > 100:
-            shutil.copy(client_lower_file, cached_file)
+            try:
+                shutil.copy(client_lower_file, cached_file)
+            except Exception:
+                pass
             return cached_file
 
         # 3. Locate executable or shortcut on Windows
@@ -161,10 +191,9 @@ if ($ico) {{
                 ["powershell", "-NoProfile", "-Command", ps_cmd],
                 capture_output=True,
                 text=True,
-                timeout=6
+                timeout=4
             )
             if "OK" in proc.stdout and os.path.exists(cached_file) and os.path.getsize(cached_file) > 100:
-                # Sync to client icon directories
                 try:
                     shutil.copy(cached_file, client_file)
                     shutil.copy(cached_file, os.path.join(CLIENT_ICONS_DIR, f"{base.lower()}.png"))
@@ -178,3 +207,14 @@ if ($ico) {{
             pass
 
         return None
+
+    @classmethod
+    async def async_get_or_extract_icon(cls, app_or_proc_name: str) -> Optional[str]:
+        """Asynchronously extracts icon using asyncio.to_thread with a strict 3-second timeout."""
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(cls.get_or_extract_icon, app_or_proc_name),
+                timeout=3.0
+            )
+        except Exception:
+            return None

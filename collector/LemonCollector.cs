@@ -69,7 +69,7 @@ namespace Lemon.Collector
             if (GetLastInputInfo(ref lastInput))
             {
                 uint envTicks = (uint)Environment.TickCount;
-                uint idleMilliseconds = envTicks - lastInput.dwTime;
+                uint idleMilliseconds = unchecked(envTicks - lastInput.dwTime);
 
                 // Threshold: 3 minutes = 180,000 ms
                 bool isIdleNow = idleMilliseconds >= 180000;

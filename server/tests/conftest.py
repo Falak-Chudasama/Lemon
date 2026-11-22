@@ -1,6 +1,8 @@
 """
 Shared pytest configuration and fixtures for Lemon Desktop.
 """
+import os
+os.environ["LEMON_TEST_MODE"] = "1"
 from datetime import datetime
 import pytest
 from httpx import AsyncClient, ASGITransport

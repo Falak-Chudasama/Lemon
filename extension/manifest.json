@@ -11,6 +11,8 @@
     "http://127.0.0.6/*",
     "http://127.0.0.1/*",
     "http://localhost/*",
+    "https://lemon.jam/*",
+    "https://api.lemon.jam/*",
     "<all_urls>"
   ],
   "background": {

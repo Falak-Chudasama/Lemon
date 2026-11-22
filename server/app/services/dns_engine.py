@@ -5,19 +5,25 @@ adult content blocklists (HaGeZi Adult), adblock feeds (HaGeZi Multi PRO Mini),
 and deterministic precedence hierarchy.
 """
 import idna
+import json
 import logging
 from enum import Enum
 from pathlib import Path
 from typing import Set, Optional, Collection, Tuple
 from app.core.config import DATA_DIR
+from app.core.database import AsyncSessionFactory
+from app.models.db_models import DomainRuleModel, SettingsModel
+from sqlalchemy import select
 
 logger = logging.getLogger("lemon.dns_engine")
+
 
 class PolicyDecision(str, Enum):
     ALLOW = "ALLOW"
     BLOCK_THREAT = "BLOCK_THREAT"
     BLOCK_USER = "BLOCK_USER"
     BLOCK_CATEGORY = "BLOCK_CATEGORY"
+
 
 class DomainPolicyEngine:
     def __init__(self):
@@ -30,16 +36,18 @@ class DomainPolicyEngine:
         self.block_threats_enabled: bool = True
         self.block_adult_enabled: bool = False
         self.block_ads_trackers_enabled: bool = False
+        self.safe_search_enabled: bool = True
+        self.youtube_restricted_enabled: bool = False
 
     @staticmethod
     def normalize_domain(raw_domain: str) -> Optional[str]:
         """
         Normalizes domains: strips whitespace, converts to lowercase,
-        strips trailing dots, strips protocol/ports/paths, and converts IDN to ASCII Punycode.
+        strips trailing dots, strips protocol/ports/paths/query params, and converts IDN to ASCII Punycode.
         """
         if not raw_domain:
             return None
-        trimmed = raw_domain.strip().lower()
+        trimmed = str(raw_domain).strip().lower()
         if not trimmed:
             return None
 
@@ -64,7 +72,7 @@ class DomainPolicyEngine:
             return trimmed
 
     def load_feeds_from_disk(self, data_dir: Path = DATA_DIR):
-        """Loads threat, adult, and adblock blocklists from storage asynchronously or on startup."""
+        """Loads threat, adult, and adblock blocklists from storage."""
         threat_path = data_dir / "threat_blocklist.txt"
         adult_path = data_dir / "adult_blocklist.txt"
         adblock_path = data_dir / "adblock_blocklist.txt"
@@ -82,6 +90,50 @@ class DomainPolicyEngine:
         if adblock_path.exists():
             count = self._load_file_into_set(adblock_path, self.ads_trackers_blocklist)
             logger.info(f"Loaded {count} adblock domains from {adblock_path.name}")
+
+    async def load_from_db(self):
+        """Loads user rules and category feed toggle preferences from local database."""
+        try:
+            async with AsyncSessionFactory() as session:
+                # 1. Load feed toggles
+                settings_res = await session.execute(select(SettingsModel))
+                settings_rows = settings_res.scalars().all()
+                for row in settings_rows:
+                    try:
+                        val = json.loads(row.value)
+                        if row.key == "block_threats_enabled":
+                            self.block_threats_enabled = bool(val)
+                        elif row.key == "block_adult_enabled":
+                            self.block_adult_enabled = bool(val)
+                        elif row.key == "block_ads_trackers_enabled":
+                            self.block_ads_trackers_enabled = bool(val)
+                        elif row.key == "safe_search_enabled":
+                            self.safe_search_enabled = bool(val)
+                        elif row.key == "youtube_restricted_enabled":
+                            self.youtube_restricted_enabled = bool(val)
+                    except Exception:
+                        pass
+
+                # 2. Load user domain rules
+                rules_res = await session.execute(select(DomainRuleModel).where(DomainRuleModel.is_enabled == True))
+                rules = rules_res.scalars().all()
+                self.user_allowlist.clear()
+                self.user_blocklist.clear()
+                for r in rules:
+                    norm = self.normalize_domain(r.domain)
+                    if norm:
+                        if r.rule_type == "ALLOW":
+                            self.user_allowlist.add(norm)
+                        elif r.rule_type == "BLOCK":
+                            self.user_blocklist.add(norm)
+
+                logger.info(
+                    f"Policy Engine DB reload complete: {len(self.user_allowlist)} user allows, "
+                    f"{len(self.user_blocklist)} user blocks, threats={self.block_threats_enabled}, "
+                    f"adult={self.block_adult_enabled}, ads={self.block_ads_trackers_enabled}"
+                )
+        except Exception as e:
+            logger.warning(f"Failed to load policy rules from DB: {e}")
 
     def _load_file_into_set(self, filepath: Path, target_set: Set[str]) -> int:
         target_set.clear()
@@ -119,7 +171,7 @@ class DomainPolicyEngine:
         Walks domain labels from right to left.
         e.g., 'sub.example.com' matches rule 'example.com'.
         """
-        if not rule_set:
+        if not rule_set or not domain:
             return False
         if domain in rule_set:
             return True
@@ -168,5 +220,6 @@ class DomainPolicyEngine:
             return PolicyDecision.BLOCK_CATEGORY, "ads_trackers"
 
         return PolicyDecision.ALLOW, None
+
 
 policy_engine = DomainPolicyEngine()

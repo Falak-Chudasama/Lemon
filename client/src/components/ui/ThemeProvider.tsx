@@ -12,11 +12,17 @@ const ThemeContext = createContext<ThemeContextType>({
   toggleTheme: () => {},
 })
 
+/**
+ * Returns 'dark' for evening/night (>= 19:00 / 7 PM or < 06:00 / 6 AM)
+ * and 'light' for daytime (06:00 to 18:59).
+ */
+export function getTimeBasedTheme(): Theme {
+  const hour = new Date().getHours()
+  return (hour >= 19 || hour < 6) ? 'dark' : 'light'
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem('lemon-theme')
-    return (saved as Theme) || 'dark'
-  })
+  const [theme, setTheme] = useState<Theme>(getTimeBasedTheme)
 
   useEffect(() => {
     const root = document.documentElement

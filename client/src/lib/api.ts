@@ -22,6 +22,11 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
   return res.json();
 }
 
+export function getLiveWebSocketUrl(): string {
+  const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProto}//${window.location.host}/api/v1/ws/live`;
+}
+
 export const api = {
   // System
   getHealth: () => request<any>('/system/health'),

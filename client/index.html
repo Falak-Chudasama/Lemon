@@ -6,6 +6,19 @@
   <link rel="icon" type="image/png" href="/lemon-icon.png" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Lemon</title>
+  <script>
+    (function() {
+      try {
+        var hour = new Date().getHours();
+        var isDark = (hour >= 19 || hour < 6);
+        if (isDark) {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 
 <body>

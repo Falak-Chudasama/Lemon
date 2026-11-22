@@ -30,6 +30,53 @@ router = APIRouter(prefix="/api/v1/dns", tags=["DNS Firewall"])
 # Global memory state for manual preference (defaults to False / OFF)
 MANUAL_DNS_ENABLED = False
 
+async def _persist_dns_enabled(enabled: bool):
+    """Persists DNS shield enabled state to SQLite settings table."""
+    try:
+        import json
+        from app.core.database import AsyncSessionFactory
+        async with AsyncSessionFactory() as session:
+            record = await session.get(SettingsModel, "dns_protection_enabled")
+            now = time_authority.now()
+            if record:
+                record.value = json.dumps(enabled)
+                record.updated_at = now
+            else:
+                session.add(SettingsModel(key="dns_protection_enabled", value=json.dumps(enabled), updated_at=now))
+            await session.commit()
+    except Exception as e:
+        logger.warning(f"Could not persist dns_protection_enabled: {e}")
+
+async def restore_dns_state_on_startup():
+    """Restores persistent DNS protection state and physical adapter bindings upon system startup."""
+    global MANUAL_DNS_ENABLED
+    await upstream_manager.load_settings()
+
+    persisted_enabled = True
+    try:
+        import json
+        from app.core.database import AsyncSessionFactory
+        async with AsyncSessionFactory() as session:
+            record = await session.get(SettingsModel, "dns_protection_enabled")
+            if record:
+                persisted_enabled = bool(json.loads(record.value))
+    except Exception:
+        pass
+
+    if persisted_enabled and dns_server.is_running:
+        MANUAL_DNS_ENABLED = True
+        ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_shield()
+        logger.info(f"Startup DNS shield restoration: ok={ok}, msg={msg}")
+    else:
+        MANUAL_DNS_ENABLED = False
+        if upstream_manager.always_on_enabled:
+            always_info = upstream_manager.get_always_on_upstream_info()
+            await windows_dns_enforcer.set_adapter_dns_pause(
+                True, always_info["primary_ip"], always_info.get("secondary_ip")
+            )
+        else:
+            await windows_dns_enforcer.set_adapter_dns_pause(False)
+
 class UpstreamConfigRequest(BaseModel):
     shield_upstream_id: Optional[str] = None
     shield_upstream_custom: Optional[str] = None
@@ -51,17 +98,19 @@ async def update_upstreams(req: UpstreamConfigRequest):
         always_on_id=req.always_on_upstream_id,
         always_on_custom=req.always_on_upstream_custom,
     )
+    dns_server.cache.invalidate()
 
     # Immediately apply to active network state
     if MANUAL_DNS_ENABLED or blackout_manager.is_blackout_active():
-        # Local DNS is active on 127.0.0.6, resolving via shield upstream
-        windows_dns_enforcer.set_adapter_dns(settings.DNS_HOST)
+        await windows_dns_enforcer.set_adapter_dns_shield()
     else:
         if upstream_manager.always_on_enabled:
             always_info = upstream_manager.get_always_on_upstream_info()
-            windows_dns_enforcer.set_adapter_dns(always_info["primary_ip"], always_info.get("secondary_ip"))
+            await windows_dns_enforcer.set_adapter_dns_pause(
+                True, always_info["primary_ip"], always_info.get("secondary_ip")
+            )
         else:
-            windows_dns_enforcer.reset_adapter_dns_to_dhcp()
+            await windows_dns_enforcer.set_adapter_dns_pause(False)
 
     return upstream_manager.get_status_payload()
 
@@ -81,6 +130,7 @@ async def get_dns_status(db: AsyncSession = Depends(get_db)):
 
     shield_info = upstream_manager.get_shield_upstream_info()
     always_info = upstream_manager.get_always_on_upstream_info()
+    adapter_diag = await windows_dns_enforcer.get_detailed_adapter_status()
 
     return DnsStatusResponse(
         dns_enabled=MANUAL_DNS_ENABLED,
@@ -90,6 +140,8 @@ async def get_dns_status(db: AsyncSession = Depends(get_db)):
         block_threats_enabled=policy_engine.block_threats_enabled,
         block_adult_enabled=policy_engine.block_adult_enabled,
         block_ads_trackers_enabled=policy_engine.block_ads_trackers_enabled,
+        safe_search_enabled=policy_engine.safe_search_enabled,
+        youtube_restricted_enabled=policy_engine.youtube_restricted_enabled,
         threats_count=len(policy_engine.threat_blocklist),
         adult_count=len(policy_engine.adult_blocklist),
         ads_trackers_count=len(policy_engine.ads_trackers_blocklist),
@@ -103,23 +155,49 @@ async def get_dns_status(db: AsyncSession = Depends(get_db)):
         upstream_secondary=shield_info["secondary_ip"],
         shield_upstream=shield_info,
         always_on_enabled=upstream_manager.always_on_enabled,
-        always_on_upstream=always_info
+        always_on_upstream=always_info,
+        adapter_status=adapter_diag,
+        is_admin=adapter_diag.get("is_admin"),
+        is_shield_routed=adapter_diag.get("is_shield_routed"),
+        has_ipv6_leak=adapter_diag.get("has_ipv6_leak")
     )
 
 @router.post("/enable", response_model=DnsToggleResponse)
 async def enable_dns():
     global MANUAL_DNS_ENABLED
     await upstream_manager.load_settings()
-    MANUAL_DNS_ENABLED = True
-    if not dns_server.is_running:
-        await dns_server.start()
-    windows_dns_enforcer.set_adapter_dns(settings.DNS_HOST)
 
+    if not dns_server.is_running:
+        try:
+            await dns_server.start()
+        except Exception as e:
+            return DnsToggleResponse(
+                success=False,
+                dns_enabled=False,
+                reason="DNS_START_FAILED",
+                message=f"Failed to start DNS resolver: {e}",
+                blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
+            )
+
+    ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_shield()
+    if not ok:
+        return DnsToggleResponse(
+            success=False,
+            dns_enabled=False,
+            reason=reason,
+            message=msg,
+            blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
+        )
+
+    MANUAL_DNS_ENABLED = True
+    await _persist_dns_enabled(True)
+    dns_server.cache.invalidate()
+    await windows_dns_enforcer.flush_dns_cache()
     shield_info = upstream_manager.get_shield_upstream_info()
     return DnsToggleResponse(
         success=True,
         dns_enabled=True,
-        message=f"DNS Shield enabled on 127.0.0.6:53 with {shield_info['name']} upstream.",
+        message=f"DNS Shield enabled on 127.0.0.6:53 with {shield_info['name']} upstream. {msg}",
         blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
     )
 
@@ -133,7 +211,17 @@ async def disable_dns():
     if not allowed and rejection_payload:
         return DnsToggleResponse(**rejection_payload)
 
-    # 2. Strict mode check: Cannot disable while strictly locked. There is NO passcode backdoor to reverse.
+    # 1b. Quarantine check: Rejected if any domain or app quarantine is active.
+    if quarantine_manager.is_any_quarantine_active():
+        return DnsToggleResponse(
+            success=False,
+            dns_enabled=True,
+            reason="QUARANTINE_ACTIVE",
+            message="DNS cannot be disabled while a Quarantine is active.",
+            blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
+        )
+
+    # 2. Strict mode check: Cannot disable while strictly locked.
     if await strict_mode_manager.is_strictly_locked():
         return DnsToggleResponse(
             success=False,
@@ -144,19 +232,21 @@ async def disable_dns():
         )
 
     MANUAL_DNS_ENABLED = False
+    await _persist_dns_enabled(False)
 
     # Apply Always-On Upstream if enabled, otherwise reset to DHCP
     if upstream_manager.always_on_enabled:
         always_info = upstream_manager.get_always_on_upstream_info()
-        windows_dns_enforcer.set_adapter_dns(always_info["primary_ip"], always_info.get("secondary_ip"))
-        msg = f"DNS Shield paused. Baseline Always-On upstream active ({always_info['name']})."
+        ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_pause(
+            True, always_info["primary_ip"], always_info.get("secondary_ip")
+        )
     else:
-        windows_dns_enforcer.reset_adapter_dns_to_dhcp()
-        msg = "DNS protection disabled."
+        ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_pause(False)
 
     return DnsToggleResponse(
-        success=True,
+        success=ok,
         dns_enabled=False,
+        reason=None if ok else reason,
         message=msg,
         blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
     )
@@ -165,6 +255,7 @@ async def disable_dns():
 async def set_dns_desired_state(req: DnsDesiredStateRequest):
     """
     Idempotently sets the desired DNS firewall state.
+    Re-applies adapter DNS if requested to ENABLE, repairing any adapter disconnects or DHCP resets.
     Validates Blackout windows, active Quarantine, and Strict Mode locks before allowing disable.
     """
     global MANUAL_DNS_ENABLED
@@ -172,8 +263,10 @@ async def set_dns_desired_state(req: DnsDesiredStateRequest):
     quarantine_active = quarantine_manager.is_any_quarantine_active()
     strict_locked = await strict_mode_manager.is_strictly_locked()
 
-    # If already in desired state, return success idempotently
+    # If already in desired state, handle idempotently (re-apply adapter if enabled)
     if req.enabled == MANUAL_DNS_ENABLED:
+        if req.enabled:
+            await windows_dns_enforcer.set_adapter_dns_shield()
         return DnsDesiredStateResponse(
             requested_enabled=req.enabled,
             current_enabled=MANUAL_DNS_ENABLED,
@@ -186,20 +279,47 @@ async def set_dns_desired_state(req: DnsDesiredStateRequest):
             strict_mode_active=strict_locked
         )
 
-    # If requesting to ENABLE
+    # If requesting to ENABLE:
     if req.enabled:
-        MANUAL_DNS_ENABLED = True
         if not dns_server.is_running:
-            await dns_server.start()
-        windows_dns_enforcer.set_adapter_dns(settings.DNS_HOST)
+            try:
+                await dns_server.start()
+            except Exception as e:
+                return DnsDesiredStateResponse(
+                    requested_enabled=True,
+                    current_enabled=MANUAL_DNS_ENABLED,
+                    success=False,
+                    blocked=True,
+                    reason="DNS_START_FAILED",
+                    message=f"Failed to start DNS resolver: {e}",
+                    blackout=blackout_info,
+                    quarantine_active=quarantine_active,
+                    strict_mode_active=strict_locked
+                )
 
+        ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_shield()
+        if not ok:
+            return DnsDesiredStateResponse(
+                requested_enabled=True,
+                current_enabled=MANUAL_DNS_ENABLED,
+                success=False,
+                blocked=True,
+                reason=reason,
+                message=msg,
+                blackout=blackout_info,
+                quarantine_active=quarantine_active,
+                strict_mode_active=strict_locked
+            )
+
+        MANUAL_DNS_ENABLED = True
+        await _persist_dns_enabled(True)
         return DnsDesiredStateResponse(
             requested_enabled=True,
             current_enabled=True,
             success=True,
             blocked=False,
             reason=None,
-            message="DNS protection enabled.",
+            message="DNS protection enabled and active physical adapters configured.",
             blackout=blackout_info,
             quarantine_active=quarantine_active,
             strict_mode_active=strict_locked
@@ -216,7 +336,20 @@ async def set_dns_desired_state(req: DnsDesiredStateRequest):
             reason=rejection.get("reason", "BLACKOUT_ACTIVE"),
             message=rejection.get("message", "DNS cannot be disabled during mandatory Blackout."),
             blackout=blackout_info,
-            quarantine_active=False,
+            quarantine_active=quarantine_active,
+            strict_mode_active=strict_locked
+        )
+
+    if quarantine_active:
+        return DnsDesiredStateResponse(
+            requested_enabled=False,
+            current_enabled=True,
+            success=False,
+            blocked=True,
+            reason="QUARANTINE_ACTIVE",
+            message="DNS cannot be disabled while a Quarantine is active.",
+            blackout=blackout_info,
+            quarantine_active=True,
             strict_mode_active=strict_locked
         )
 
@@ -235,20 +368,21 @@ async def set_dns_desired_state(req: DnsDesiredStateRequest):
 
     # Checks passed -> disable
     MANUAL_DNS_ENABLED = False
+    await _persist_dns_enabled(False)
     if upstream_manager.always_on_enabled:
         always_info = upstream_manager.get_always_on_upstream_info()
-        windows_dns_enforcer.set_adapter_dns(always_info["primary_ip"], always_info.get("secondary_ip"))
-        msg = f"DNS Shield paused. Baseline Always-On upstream active ({always_info['name']})."
+        ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_pause(
+            True, always_info["primary_ip"], always_info.get("secondary_ip")
+        )
     else:
-        windows_dns_enforcer.reset_adapter_dns_to_dhcp()
-        msg = "DNS protection disabled."
+        ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_pause(False)
 
     return DnsDesiredStateResponse(
         requested_enabled=False,
         current_enabled=False,
-        success=True,
-        blocked=False,
-        reason=None,
+        success=ok,
+        blocked=not ok,
+        reason=None if ok else reason,
         message=msg,
         blackout=blackout_info,
         quarantine_active=quarantine_active,
@@ -345,8 +479,10 @@ async def add_domain_rule(req: DomainRuleCreateRequest, db: AsyncSession = Depen
         await db.refresh(new_rule)
         target = new_rule
 
-    # Refresh policy engine
+    # Refresh policy engine and invalidate DNS caches
     policy_engine.user_blocklist.add(norm)
+    dns_server.cache.invalidate(norm)
+    await windows_dns_enforcer.flush_dns_cache()
 
     # Persist to MongoDB Basket Connection
     try:
@@ -422,6 +558,8 @@ async def delete_domain_rule(rule_id: int, db: AsyncSession = Depends(get_db)):
     await db.delete(rule)
     await db.commit()
     policy_engine.user_allowlist.discard(rule.domain)
+    dns_server.cache.invalidate(rule.domain)
+    await windows_dns_enforcer.flush_dns_cache()
 
     # Remove from MongoDB Basket Connection
     try:

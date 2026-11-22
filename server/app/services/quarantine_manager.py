@@ -45,13 +45,28 @@ class QuarantineManager:
             await session.commit()
 
     def is_domain_quarantined(self, domain: str) -> bool:
+        if not self._active_domain_quarantines or not domain:
+            return False
+        norm = policy_engine.normalize_domain(domain)
+        if not norm:
+            norm = domain.strip().rstrip(".").lower()
+        if norm in self._active_domain_quarantines:
+            return True
+        dot_idx = norm.find(".")
+        while dot_idx >= 0:
+            parent = norm[dot_idx + 1:]
+            if parent in self._active_domain_quarantines:
+                return True
+            dot_idx = norm.find(".", dot_idx + 1)
         return False
 
     def is_app_quarantined(self, app_name: str) -> bool:
-        return False
+        if not app_name or not self._active_app_quarantines:
+            return False
+        return app_name.strip().lower() in self._active_app_quarantines
 
     def is_any_quarantine_active(self) -> bool:
-        return False
+        return bool(self._active_domain_quarantines or self._active_app_quarantines)
 
     async def add_quarantine(
         self,

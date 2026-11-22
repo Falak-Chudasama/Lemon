@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../lib/api'
 import { playEnter, playFailed, playNotification } from '../lib/sound'
@@ -13,14 +13,16 @@ import {
   Plus,
   RefreshCw,
   Globe,
-  Radio,
   Lock,
   Check,
   Server,
-  Zap,
   X,
   Clock,
   Undo2,
+  Bug,
+  EyeOff,
+  Search,
+  Video,
 } from 'lucide-react'
 
 interface UpstreamPreset {
@@ -49,6 +51,9 @@ export default function ShieldView() {
   const [customAlwaysOnIp, setCustomAlwaysOnIp] = useState('')
   const [savingUpstream, setSavingUpstream] = useState(false)
 
+  // Feed toggle states
+  const [updatingFeed, setUpdatingFeed] = useState<string | null>(null)
+
   // Rule creation state & Passcode verification
   const [newDomain, setNewDomain] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -56,7 +61,7 @@ export default function ShieldView() {
   const [passcode, setPasscode] = useState('')
   const [pendingDomainToBlock, setPendingDomainToBlock] = useState('')
 
-  // 30-day pending removal state cache (persisted locally so timers continue seamlessly)
+  // 30-day pending removal state cache
   const [pendingRemovals, setPendingRemovals] = useState<Record<string, { requestId: number; effectiveAt: number }>>(() => {
     try {
       const saved = localStorage.getItem('lemon_pending_removals')
@@ -78,7 +83,7 @@ export default function ShieldView() {
     return `${s}s`
   }
 
-  // Lock background body scroll whenever passcode modal is open to ensure consistent blur
+  // Lock background body scroll whenever passcode modal is open
   useEffect(() => {
     if (showPasscodeModal) {
       const prevOverflow = document.body.style.overflow
@@ -122,7 +127,7 @@ export default function ShieldView() {
 
   useEffect(() => {
     loadData()
-    const timer = setInterval(loadData, 5000)
+    const timer = setInterval(loadData, 4000)
     const tickTimer = setInterval(() => {
       setRules((prev) =>
         prev.map((r) => {
@@ -149,9 +154,6 @@ export default function ShieldView() {
 
   const handleToggleDns = async () => {
     playEnter()
-    const willBeOn = !isDnsOn
-    setStatus((prev: any) => (prev ? { ...prev, dns_enabled: willBeOn } : prev))
-
     try {
       if (isDnsOn) {
         const res = await api.disableDns()
@@ -159,18 +161,54 @@ export default function ShieldView() {
           showToast(res.message || 'DNS Shield paused.', 'info')
         } else {
           playFailed()
-          setStatus((prev: any) => (prev ? { ...prev, dns_enabled: true } : prev))
           showToast(res.message || 'Cannot pause DNS Shield while active policies are enforced.', 'error')
         }
       } else {
         const res = await api.enableDns()
-        showToast(res.message || 'DNS Shield active on 127.0.0.6:53.', 'success')
+        if (res.success) {
+          showToast(res.message || 'DNS Shield active.', 'success')
+        } else {
+          playFailed()
+          showToast(res.message || 'Failed to enable DNS Shield.', 'error')
+        }
       }
       loadData()
     } catch (e: any) {
       playFailed()
-      setStatus((prev: any) => (prev ? { ...prev, dns_enabled: isDnsOn } : prev))
       showToast(e.message || 'Operation failed', 'error')
+    }
+  }
+
+  const handleToggleFeed = async (
+    feedKey: 'block_threats_enabled' | 'block_adult_enabled' | 'block_ads_trackers_enabled' | 'safe_search_enabled' | 'youtube_restricted_enabled'
+  ) => {
+    if (!status) return
+    const currentVal = Boolean(status[feedKey])
+    const nextVal = !currentVal
+
+    // Immediate optimistic update for zero UI lag
+    setStatus((prev: any) => ({ ...prev, [feedKey]: nextVal }))
+    setUpdatingFeed(feedKey)
+    playEnter()
+
+    try {
+      await api.updateSettings({ [feedKey]: nextVal })
+      const labelMap: Record<string, string> = {
+        block_threats_enabled: 'Threat Intelligence',
+        block_adult_enabled: 'Adult Content Blocking',
+        block_ads_trackers_enabled: 'Ads & Trackers Blocking',
+        safe_search_enabled: 'SafeSearch Enforcement',
+        youtube_restricted_enabled: 'YouTube Restricted Mode',
+      }
+      showToast(`${labelMap[feedKey] || 'Setting'} is now ${nextVal ? 'active' : 'disabled'}.`, 'success')
+      loadData()
+    } catch (e: any) {
+      // Revert on failure
+      setStatus((prev: any) => ({ ...prev, [feedKey]: currentVal }))
+      playFailed()
+      showToast(e.message || 'Failed to update setting', 'error')
+    } finally {
+      setUpdatingFeed(null)
     }
   }
 
@@ -221,7 +259,7 @@ export default function ShieldView() {
 
     setSubmitting(true)
     try {
-      const res = await api.addDomainRule(pendingDomainToBlock, 'BLOCK', passcode)
+      await api.addDomainRule(pendingDomainToBlock, 'BLOCK', passcode)
       playEnter()
       showToast(`Blocked ${pendingDomainToBlock}.`, 'success')
       setNewDomain('')
@@ -299,7 +337,7 @@ export default function ShieldView() {
   return (
     <PageShell
       title="DNS Shield"
-      description="Local network firewall, threat filtering, and configurable ad/tracker proof upstream resolvers."
+      description="Authoritative resolver listening on 127.0.0.6:53 and [::1]:53. Upstream: AdGuard Family (94.140.14.15)."
       icon={<Shield className="h-5 w-5 text-stone-800 dark:text-stone-200" />}
       actions={
         <button
@@ -329,10 +367,15 @@ export default function ShieldView() {
             {isDnsOn ? <ShieldCheck className="h-5 w-5" /> : <ShieldAlert className="h-5 w-5" />}
           </div>
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
               <h2 className="text-lg sm:text-xl font-extrabold text-stone-900 dark:text-stone-50 font-sans">
                 {isDnsOn ? 'DNS Shield Active' : 'DNS Shield Paused'}
               </h2>
+              {isDnsOn && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold tracking-wider bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                  Listening on 127.0.0.6
+                </span>
+              )}
               <span
                 className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
                   isDnsOn
@@ -340,15 +383,20 @@ export default function ShieldView() {
                     : 'bg-stone-500/10 text-stone-500 dark:text-stone-400'
                 }`}
               >
-                {isDnsOn ? 'Filtering' : 'Paused'}
+                {isDnsOn ? 'Protected' : 'Paused'}
               </span>
+              {status?.total_queries !== undefined && (
+                <span className="text-[11px] font-mono text-stone-400">
+                  {status.total_queries} queries ({status.blocked_queries || 0} blocked)
+                </span>
+              )}
             </div>
             <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 font-sans">
               {isDnsOn
-                ? `Active on 127.0.0.6:53. Filtering locally and forwarding to ${shieldUpstream.name} (${shieldUpstream.hostname || shieldUpstream.primary_ip}).`
+                ? `Authoritative resolver listening on 127.0.0.6:53 and [::1]:53. Upstream: ${shieldUpstream.name} (${status?.upstream_primary || '94.140.14.15'}).`
                 : alwaysOnEnabled
-                ? `DNS Shield paused. System network adapter is continuously protected by Always-On Upstream: ${alwaysOnUpstream.name} (${alwaysOnUpstream.hostname || alwaysOnUpstream.primary_ip}).`
-                : 'DNS protection is paused. Network traffic resolves via standard DHCP.'}
+                ? `DNS Shield paused. System is protected by ${alwaysOnUpstream.name}.`
+                : 'DNS protection is paused.'}
             </p>
           </div>
         </div>
@@ -388,7 +436,208 @@ export default function ShieldView() {
         </div>
       )}
 
-      {/* 2. Configurable Upstream DNS Resolvers Card */}
+      {/* 2. Intelligence Feeds & SafeSearch Enforcement Card */}
+      <div className="glass-card rounded-2xl p-5 sm:p-6 shadow-soft space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-xl glass-panel flex items-center justify-center text-rose-500 shadow-2xs">
+              <ShieldCheck className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-stone-900 dark:text-stone-50 font-sans">
+                Content Filtering & SafeSearch
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-stone-400 font-sans">
+                Authoritative local enforcement across search engines, adult content, threats, and ad tracking.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1 border-t border-stone-200/50 dark:border-stone-800/50">
+          {/* Card 1: SafeSearch Enforcement */}
+          <div className="p-4 rounded-xl glass-panel flex flex-col justify-between space-y-3 border-emerald-500/20">
+            <div>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Search className="h-4 w-4 text-emerald-500" />
+                  <span className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100 font-sans">
+                    Force SafeSearch
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(status?.safe_search_enabled ?? true)}
+                  disabled={updatingFeed === 'safe_search_enabled'}
+                  onClick={() => handleToggleFeed('safe_search_enabled')}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                    Boolean(status?.safe_search_enabled ?? true) ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white dark:bg-stone-900 shadow-sm transform transition duration-200 ${
+                      Boolean(status?.safe_search_enabled ?? true) ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1 leading-snug">
+                Authoritative SafeSearch on Google, Bing, DuckDuckGo, and Brave Search.
+              </p>
+            </div>
+            <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 pt-1 font-semibold">
+              {Boolean(status?.safe_search_enabled ?? true) ? 'Active & Enforced' : 'Disabled'}
+            </div>
+          </div>
+
+          {/* Card 2: Security Threats */}
+          <div className="p-4 rounded-xl glass-panel flex flex-col justify-between space-y-3">
+            <div>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Bug className="h-4 w-4 text-rose-500" />
+                  <span className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100 font-sans">
+                    Threat Intelligence
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(status?.block_threats_enabled)}
+                  disabled={updatingFeed === 'block_threats_enabled'}
+                  onClick={() => handleToggleFeed('block_threats_enabled')}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                    status?.block_threats_enabled ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white dark:bg-stone-900 shadow-sm transform transition duration-200 ${
+                      status?.block_threats_enabled ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1 leading-snug">
+                HaGeZi TIF Mini malware, phishing, and command-and-control blocking.
+              </p>
+            </div>
+            <div className="text-[10px] font-mono text-stone-400 pt-1">
+              {status?.threats_count?.toLocaleString() || 0} domains active
+            </div>
+          </div>
+
+          {/* Card 3: Adult / NSFW Content */}
+          <div className="p-4 rounded-xl glass-panel flex flex-col justify-between space-y-3">
+            <div>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <EyeOff className="h-4 w-4 text-purple-500" />
+                  <span className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100 font-sans">
+                    Adult Content & NSFW
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(status?.block_adult_enabled)}
+                  disabled={updatingFeed === 'block_adult_enabled'}
+                  onClick={() => handleToggleFeed('block_adult_enabled')}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                    status?.block_adult_enabled ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white dark:bg-stone-900 shadow-sm transform transition duration-200 ${
+                      status?.block_adult_enabled ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1 leading-snug">
+                HaGeZi NSFW adult domain blocking.
+              </p>
+            </div>
+            <div className="text-[10px] font-mono text-stone-400 pt-1">
+              {status?.adult_count?.toLocaleString() || 0} domains active
+            </div>
+          </div>
+
+          {/* Card 4: Ads & Trackers */}
+          <div className="p-4 rounded-xl glass-panel flex flex-col justify-between space-y-3">
+            <div>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-blue-500" />
+                  <span className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100 font-sans">
+                    Ads & Trackers
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(status?.block_ads_trackers_enabled)}
+                  disabled={updatingFeed === 'block_ads_trackers_enabled'}
+                  onClick={() => handleToggleFeed('block_ads_trackers_enabled')}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                    status?.block_ads_trackers_enabled ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white dark:bg-stone-900 shadow-sm transform transition duration-200 ${
+                      status?.block_ads_trackers_enabled ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1 leading-snug">
+                HaGeZi Multi PRO Mini tracker and telemetry blocking.
+              </p>
+            </div>
+            <div className="text-[10px] font-mono text-stone-400 pt-1">
+              {status?.ads_trackers_count?.toLocaleString() || 0} domains active
+            </div>
+          </div>
+
+          {/* Card 5: YouTube Restricted Mode (Optional) */}
+          <div className="p-4 rounded-xl glass-panel flex flex-col justify-between space-y-3">
+            <div>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Video className="h-4 w-4 text-red-500" />
+                  <span className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100 font-sans">
+                    YouTube Restricted
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(status?.youtube_restricted_enabled)}
+                  disabled={updatingFeed === 'youtube_restricted_enabled'}
+                  onClick={() => handleToggleFeed('youtube_restricted_enabled')}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                    status?.youtube_restricted_enabled ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white dark:bg-stone-900 shadow-sm transform transition duration-200 ${
+                      status?.youtube_restricted_enabled ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1 leading-snug">
+                Filters mature videos on YouTube (moderate restriction).
+              </p>
+            </div>
+            <div className="text-[10px] font-mono text-stone-400 pt-1">
+              {status?.youtube_restricted_enabled ? 'Moderate filter active' : 'Standard YouTube'}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Configurable Upstream DNS Resolvers Card */}
       <div className="glass-card rounded-2xl p-5 sm:p-6 shadow-soft space-y-5">
         <div className="flex items-center gap-3">
           <div className="h-9 w-9 rounded-xl glass-panel flex items-center justify-center text-amber-500 shadow-2xs">
@@ -410,7 +659,6 @@ export default function ShieldView() {
             </h3>
           </div>
 
-          {/* Upstream Cards: Selected card is monochrome black/white (No Accent Color) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {presets.map((preset) => {
               const isSelected = selectedShieldId === preset.id
@@ -595,7 +843,7 @@ export default function ShieldView() {
         </div>
       </div>
 
-      {/* 3. Custom Blocked Domains Section */}
+      {/* 4. Custom Blocked Domains Section */}
       <div className="glass-card rounded-2xl p-5 sm:p-6 shadow-soft space-y-4">
         <div>
           <h3 className="text-sm sm:text-base font-bold text-stone-900 dark:text-stone-100 font-sans">
@@ -700,17 +948,15 @@ export default function ShieldView() {
         )}
       </div>
 
-      {/* Passcode Modal for Adding Domain - Kiwi Style Glass Modal with Full-Screen Portal */}
+      {/* Passcode Modal for Adding Domain */}
       {showPasscodeModal &&
         createPortal(
           <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
-            {/* 100% Seamless Full-Viewport Dark Frosted Glass Backdrop */}
             <div
               className="absolute inset-0 bg-stone-950/50 backdrop-blur-md transition-opacity cursor-pointer"
               onClick={() => setShowPasscodeModal(false)}
             />
             <div className="relative z-10 w-full max-w-sm rounded-[2rem] glass-card p-6 shadow-lift border border-black/[0.08] dark:border-white/[0.08] space-y-5 animate-scale-in">
-              {/* Header */}
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="h-9 w-9 rounded-full glass-card flex items-center justify-center text-stone-900 dark:text-stone-100 shadow-2xs shrink-0">
@@ -735,7 +981,6 @@ export default function ShieldView() {
                 </button>
               </div>
 
-              {/* Form with 6-Digit PIN Cells */}
               <form id="passcode-form" onSubmit={handleConfirmAddRule} className="space-y-5">
                 <div
                   className="relative flex justify-center py-2 cursor-text"
@@ -787,7 +1032,6 @@ export default function ShieldView() {
                   </div>
                 </div>
 
-                {/* Action Buttons */}
                 <div className="flex items-center justify-end gap-2.5 pt-1">
                   <button
                     type="button"

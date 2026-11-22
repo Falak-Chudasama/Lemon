@@ -32,6 +32,8 @@ async def get_settings(db: AsyncSession = Depends(get_db)):
         block_threats_enabled=kv.get("block_threats_enabled", True),
         block_adult_enabled=kv.get("block_adult_enabled", False),
         block_ads_trackers_enabled=kv.get("block_ads_trackers_enabled", False),
+        safe_search_enabled=kv.get("safe_search_enabled", True),
+        youtube_restricted_enabled=kv.get("youtube_restricted_enabled", False),
         blackout_start=kv.get("blackout_start", f"{default_cfg.BLACKOUT_START_HOUR:02d}:{default_cfg.BLACKOUT_START_MINUTE:02d}"),
         blackout_end=kv.get("blackout_end", f"{default_cfg.BLACKOUT_END_HOUR:02d}:{default_cfg.BLACKOUT_END_MINUTE:02d}"),
         upstream_dns_primary=kv.get("upstream_dns_primary", default_cfg.UPSTREAM_DNS_PRIMARY),
@@ -75,8 +77,26 @@ async def update_settings(req: SettingsUpdateRequest, db: AsyncSession = Depends
             policy_engine.block_adult_enabled = bool(val)
         elif key == "block_ads_trackers_enabled" and val is not None:
             policy_engine.block_ads_trackers_enabled = bool(val)
+        elif key == "safe_search_enabled" and val is not None:
+            policy_engine.safe_search_enabled = bool(val)
+        elif key == "youtube_restricted_enabled" and val is not None:
+            policy_engine.youtube_restricted_enabled = bool(val)
 
     await db.commit()
+
+    # Clear DNS caches, apply updated browser policies, and flush OS resolver cache
+    from app.services.dns_server import dns_server
+    from app.services.dns_windows import windows_dns_enforcer
+    dns_server.cache.invalidate()
+    try:
+        await windows_dns_enforcer.apply_browser_policies(
+            policy_engine.safe_search_enabled,
+            policy_engine.youtube_restricted_enabled
+        )
+    except Exception:
+        pass
+    await windows_dns_enforcer.flush_dns_cache()
+
     return await get_settings(db)
 
 @router.post("/integrity-check")

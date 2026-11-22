@@ -219,6 +219,8 @@ class DnsStatusResponse(BaseModel):
     block_threats_enabled: bool
     block_adult_enabled: bool
     block_ads_trackers_enabled: bool
+    safe_search_enabled: bool = True
+    youtube_restricted_enabled: bool = False
     threats_count: int
     adult_count: int
     ads_trackers_count: int
@@ -233,6 +235,10 @@ class DnsStatusResponse(BaseModel):
     shield_upstream: Optional[Dict[str, Any]] = None
     always_on_enabled: Optional[bool] = None
     always_on_upstream: Optional[Dict[str, Any]] = None
+    adapter_status: Optional[Dict[str, Any]] = None
+    is_admin: Optional[bool] = None
+    is_shield_routed: Optional[bool] = None
+    has_ipv6_leak: Optional[bool] = None
 
 class DnsToggleRequest(BaseModel):
     enabled: bool
@@ -374,6 +380,8 @@ class SettingsDTO(BaseModel):
     block_threats_enabled: bool
     block_adult_enabled: bool
     block_ads_trackers_enabled: bool
+    safe_search_enabled: bool = True
+    youtube_restricted_enabled: bool = False
     blackout_start: str
     blackout_end: str
     upstream_dns_primary: str
@@ -388,6 +396,8 @@ class SettingsUpdateRequest(BaseModel):
     block_threats_enabled: Optional[bool] = None
     block_adult_enabled: Optional[bool] = None
     block_ads_trackers_enabled: Optional[bool] = None
+    safe_search_enabled: Optional[bool] = None
+    youtube_restricted_enabled: Optional[bool] = None
     blackout_start: Optional[str] = None
     blackout_end: Optional[str] = None
     upstream_dns_primary: Optional[str] = None
