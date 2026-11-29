@@ -54,13 +54,15 @@ async def get_status(db: AsyncSession = Depends(get_db)):
     collectors_list = collector_tracker.get_all_collectors()
     connected_ids = [c["collector_id"] for c in collectors_list if c.get("status") in ("CONNECTED", "IDLE_SUSPENDED")]
 
+    import app.routes.dns as dns_routes
+
     return SystemStatusResponse(
         status="running",
         hostname=socket.gethostname(),
         platform=sys.platform,
         uptime_seconds=round(uptime, 1),
         database_size_bytes=db_size,
-        dns_protection_enabled=True,
+        dns_protection_enabled=bool(dns_routes.MANUAL_DNS_ENABLED),
         blackout_active=blackout_manager.is_blackout_active(),
         quarantine_active=quarantine_manager.is_any_quarantine_active(),
         strict_mode_active=strict_locked,

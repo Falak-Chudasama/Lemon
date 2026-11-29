@@ -5,6 +5,7 @@ local caching, CNAME cloaking checks, DoH canary domain blocking,
 decoupled non-blocking query logging, and upstream failover resolution.
 """
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import socket
@@ -18,6 +19,7 @@ import dns.rcode
 import dns.rdatatype
 import dns.rrset
 import dns.flags
+import httpx
 
 from app.core.config import settings
 from app.core.database import AsyncSessionFactory
@@ -25,7 +27,7 @@ from app.core.security import time_authority
 from app.models.db_models import DnsQueryLogModel
 from app.services.dns_engine import policy_engine, PolicyDecision
 from app.services.quarantine_manager import quarantine_manager
-from app.services.upstream_manager import upstream_manager
+from app.services.upstream_manager import upstream_manager, is_valid_ipv4
 from app.core.mongo import fire_and_forget_mongo, get_mongo_db
 
 logger = logging.getLogger("lemon.dns_server")
@@ -33,67 +35,90 @@ logger = logging.getLogger("lemon.dns_server")
 # Windows SIO_UDP_CONNRESET ioctl constant to ignore ICMP Port Unreachable (WSAECONNRESET / 10054)
 SIO_UDP_CONNRESET = 0x9800000C
 
-# DoH canary domains to automatically NXDOMAIN so browsers fall back to local DNS
+# DoH canary & bootstrap domains to NXDOMAIN so browsers fall back to local DNS
 DOH_CANARY_DOMAINS = {
     "use-application-dns.net",   # Firefox DoH Canary
-    "mask.icloud.com",          # Apple Private Relay DoH Canary
-    "mask-h2.icloud.com",       # Apple Private Relay DoH Canary
+    "mask.icloud.com",           # Apple Private Relay DoH Canary
+    "mask-h2.icloud.com",        # Apple Private Relay DoH Canary
 }
 
-def is_google_search_domain(domain: str) -> bool:
-    """Matches Google Search domains and ccTLDs while preserving non-search subdomains (mail, drive, docs, etc)."""
-    if not domain:
-        return False
-    d = domain.lower().strip().rstrip(".")
-    if d in ("encrypted.google.com", "forcesafesearch.google.com"):
-        return True
-    parts = d.split(".")
-    if parts and parts[0] == "www":
-        parts = parts[1:]
-    if len(parts) in (2, 3) and parts[0] == "google":
-        return True
-    return False
+DOH_BOOTSTRAP_DOMAINS = {
+    "dns.google",
+    "dns.google.com",
+    "cloudflare-dns.com",
+    "mozilla.cloudflare-dns.com",
+    "chrome.cloudflare-dns.com",
+    "security.cloudflare-dns.com",
+    "family.cloudflare-dns.com",
+    "dns.quad9.net",
+    "dns.adguard-dns.com",
+    "family.adguard-dns.com",
+    "doh.opendns.com",
+    "dns.nextdns.io",
+}
 
-def is_bing_search_domain(domain: str) -> bool:
-    d = domain.lower().strip().rstrip(".")
-    return d in ("bing.com", "www.bing.com")
+YOUTUBE_RESTRICT_FALLBACK_IP = "216.239.38.119"
+YOUTUBE_RESTRICT_CNAME = "restrictmoderate.youtube.com."
 
-def is_duckduckgo_search_domain(domain: str) -> bool:
-    d = domain.lower().strip().rstrip(".")
-    return d in ("duckduckgo.com", "www.duckduckgo.com")
-
-def is_brave_search_domain(domain: str) -> bool:
-    d = domain.lower().strip().rstrip(".")
-    return d == "search.brave.com"
 
 def is_youtube_domain(domain: str) -> bool:
     d = domain.lower().strip().rstrip(".")
-    return d in ("www.youtube.com", "m.youtube.com", "youtubei.googleapis.com", "youtube.com")
+    return d in ("www.youtube.com", "m.youtube.com", "youtubei.googleapis.com", "youtube.com", "www.youtube-nocookie.com")
 
 
 class DnsCache:
-    def __init__(self, ttl_seconds: int = 300):
+    def __init__(self, ttl_seconds: int = 300, max_entries: int = 4096):
         self.ttl = ttl_seconds
-        self.cache: Dict[Tuple[str, int], Tuple[dns.message.Message, float]] = {}
+        self.max_entries = max_entries
+        self.cache: Dict[Tuple[str, int, int], Tuple[bytes, float]] = {}
 
-    def get(self, domain: str, rdtype: int) -> Optional[dns.message.Message]:
+    def get(self, domain: str, rdtype: int, rdclass: int = 1) -> Optional[dns.message.Message]:
         now = time_authority.now()
-        key = (domain.lower(), rdtype)
-        if key in self.cache:
-            msg, expiry = self.cache[key]
+        key = (domain.lower(), rdtype, rdclass)
+        entry = self.cache.get(key)
+        if entry is not None:
+            wire_bytes, expiry = entry
             if now < expiry:
-                return msg
+                try:
+                    return dns.message.from_wire(wire_bytes)
+                except Exception:
+                    self.cache.pop(key, None)
+                    return None
             else:
-                del self.cache[key]
+                self.cache.pop(key, None)
         return None
 
-    def put(self, domain: str, rdtype: int, response: dns.message.Message):
+    def put(self, domain: str, rdtype: int, response: dns.message.Message, rdclass: int = 1):
+        # NEVER cache transient failures (SERVFAIL, REFUSED, FORMERR, NOTIMP)
+        rcode = response.rcode()
+        if rcode not in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
+            return
+
         now = time_authority.now()
-        min_ttl = self.ttl
-        for rrset in response.answer:
-            if rrset.ttl > 0:
-                min_ttl = min(min_ttl, rrset.ttl)
-        self.cache[(domain.lower(), rdtype)] = (response, now + min_ttl)
+        if rcode == dns.rcode.NXDOMAIN or not response.answer:
+            # Cap negative / NODATA caching to avoid stale blocks or outages
+            ttl = 30
+            for rrset in response.authority:
+                if rrset.ttl > 0:
+                    ttl = min(60, max(10, rrset.ttl))
+                    break
+        else:
+            ttl = self.ttl
+            for rrset in response.answer:
+                if rrset.ttl > 0:
+                    ttl = min(ttl, rrset.ttl)
+            ttl = max(5, ttl)
+
+        if len(self.cache) >= self.max_entries:
+            # Evict oldest inserted entry
+            oldest_key = next(iter(self.cache), None)
+            if oldest_key is not None:
+                self.cache.pop(oldest_key, None)
+
+        try:
+            self.cache[(domain.lower(), rdtype, rdclass)] = (response.to_wire(), now + ttl)
+        except Exception:
+            pass
 
     def invalidate(self, domain: Optional[str] = None):
         """Invalidates entries matching domain or all entries if domain is None."""
@@ -102,7 +127,7 @@ class DnsCache:
             return
         d_lower = domain.lower()
         keys_to_del = [
-            k for k in self.cache.keys()
+            k for k in list(self.cache.keys())
             if k[0] == d_lower or k[0].endswith("." + d_lower)
         ]
         for k in keys_to_del:
@@ -200,9 +225,20 @@ class AsyncDnsServer:
         self._tcp_servers: List[asyncio.Server] = []
         self._log_queue: asyncio.Queue = asyncio.Queue(maxsize=10000)
         self._log_worker_task: Optional[asyncio.Task] = None
+        self._upstream_executor: Optional[ThreadPoolExecutor] = None
+        self._safesearch_ip_cache: Dict[str, Tuple[List[str], float]] = {}
+        self._fallback_dhcp_ips: List[str] = []
 
     def set_port(self, port: int):
         self.port = port
+
+    def set_fallback_dhcp_ips(self, ips: List[str]):
+        self._fallback_dhcp_ips = [ip for ip in ips if is_valid_ipv4(ip) and not ip.startswith("127.")]
+
+    def _get_executor(self) -> ThreadPoolExecutor:
+        if self._upstream_executor is None:
+            self._upstream_executor = ThreadPoolExecutor(max_workers=32, thread_name_prefix="lemon-dns-up")
+        return self._upstream_executor
 
     async def start(self):
         """Starts dual-stack UDP and TCP DNS listeners on 127.0.0.6, 127.0.0.1, and ::1."""
@@ -214,12 +250,14 @@ class AsyncDnsServer:
         self._udp_workers.clear()
         self._udp_transports.clear()
         self._tcp_servers.clear()
+        self._get_executor()
 
         # Start query logging background batch worker
         if not self._log_worker_task or self._log_worker_task.done():
             self._log_worker_task = asyncio.create_task(self._log_worker())
 
         success_binds = []
+        primary_udp_bound = False
         for host, port in bind_addresses:
             # 1. Bind Native WinSock UDP Worker
             try:
@@ -227,6 +265,8 @@ class AsyncDnsServer:
                 worker.start()
                 self._udp_workers.append(worker)
                 success_binds.append(f"UDP {host}:{port}")
+                if host == self.host:
+                    primary_udp_bound = True
             except Exception as e:
                 logger.warning(f"Could not bind UDP DNS worker on {host}:{port}: {e}")
 
@@ -242,8 +282,15 @@ class AsyncDnsServer:
             except Exception as e:
                 logger.warning(f"Could not bind TCP DNS on {host}:{port}: {e}")
 
+        is_test = bool(os.environ.get("LEMON_TEST_MODE"))
+        if not primary_udp_bound and not is_test:
+            await self.stop()
+            msg = f"Failed to bind required primary UDP DNS listener on {self.host}:{self.port}"
+            logger.error(msg)
+            raise RuntimeError(msg)
+
         if not self._udp_workers and not self._tcp_servers:
-            if bool(os.environ.get("LEMON_TEST_MODE")):
+            if is_test:
                 self.is_running = True
                 logger.info("Running in LEMON_TEST_MODE: treating port 53 bind as mock success")
                 return
@@ -281,6 +328,13 @@ class AsyncDnsServer:
                 pass
         self._tcp_servers.clear()
 
+        if self._upstream_executor:
+            try:
+                self._upstream_executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            self._upstream_executor = None
+
         # Stop background log worker after final flush
         if self._log_worker_task:
             self._log_worker_task.cancel()
@@ -298,13 +352,14 @@ class AsyncDnsServer:
         """
         Core DNS query evaluation and resolution pipeline:
         1. Normalization & Trailing Dot Stripping
-        2. DoH Canary Domain Interception (NXDOMAIN)
+        2. DoH Canary & Bootstrap Domain Interception (NXDOMAIN)
         3. Quarantine Evaluation (Highest Behavioral Priority)
         4. Domain Policy Precedence Engine (Threats, Allows, Adult, User Blocks, Ads/Trackers)
-        5. In-Memory DNS Cache Lookup
-        6. Upstream Resolution (with WSAECONNRESET UDP socket protection)
-        7. CNAME Cloaking Check
-        8. Non-blocking Asynchronous Decoupled Logging
+        5. Authoritative SafeSearch & YouTube Restricted Mode (independent toggles)
+        6. In-Memory DNS Cache Lookup
+        7. Resilient Upstream Resolution (UDP -> TC=1 TCP -> Secondary -> DoH -> DHCP fallback)
+        8. Full CNAME Cloaking & Quarantine Check
+        9. Non-blocking Asynchronous Decoupled Logging
         """
         self.total_queries += 1
         try:
@@ -322,9 +377,14 @@ class AsyncDnsServer:
         if not domain:
             domain = raw_name.strip().rstrip(".").lower()
         rdtype = question.rdtype
+        rdclass = question.rdclass
 
-        # 0. DoH Canary Domain Check (Firefox & Apple DoH Discovery)
-        if domain in DOH_CANARY_DOMAINS or any(domain.endswith("." + cd) for cd in DOH_CANARY_DOMAINS):
+        # 0. DoH Canary & Bootstrap Domain Check (prevents Chrome/Edge/Firefox/Apple DoH bypass)
+        if (
+            domain in DOH_CANARY_DOMAINS
+            or any(domain.endswith("." + cd) for cd in DOH_CANARY_DOMAINS)
+            or domain in DOH_BOOTSTRAP_DOMAINS
+        ):
             self.blocked_queries += 1
             self._enqueue_log(domain, rdtype, "BLOCK_DOH_CANARY", "browser_doh_disabled", client_ip)
             return self._build_nxdomain_response(request).to_wire()
@@ -356,40 +416,46 @@ class AsyncDnsServer:
             self._enqueue_log(domain, rdtype, decision.value, reason, client_ip)
             return self._build_nxdomain_response(request).to_wire()
 
-        # 2b. Authoritative Local SafeSearch Enforcement (Google, Bing, DuckDuckGo, Brave, YouTube)
-        if policy_engine.safe_search_enabled:
-            safesearch_resp = self._handle_safesearch(request, domain, rdtype)
-            if safesearch_resp is not None:
-                self._enqueue_log(domain, rdtype, "ALLOW_SAFESEARCH", "forcesafesearch", client_ip)
-                return safesearch_resp.to_wire()
+        # 2b. Authoritative YouTube Restricted Mode
+        if policy_engine.youtube_restricted_enabled:
+            yt_resp = await self._handle_youtube_restricted_async(request, domain, rdtype)
+            if yt_resp is not None:
+                self._enqueue_log(domain, rdtype, "ALLOW_RESTRICTED", "youtube_restricted", client_ip)
+                return yt_resp.to_wire()
 
         # 3. Check Cache
-        cached_resp = self.cache.get(domain, rdtype)
+        cached_resp = self.cache.get(domain, rdtype, rdclass)
         if cached_resp:
-            resp = dns.message.from_wire(cached_resp.to_wire())
-            resp.id = request.id
+            cached_resp.id = request.id
+            if cached_resp.question:
+                cached_resp.question[0].name = request.question[0].name
             self._enqueue_log(domain, rdtype, "ALLOW", "cache_hit", client_ip)
-            return resp.to_wire()
+            return cached_resp.to_wire()
 
         # 4. Resolve via Upstream
         response = await self._resolve_upstream(request)
         if response:
-            # 5. CNAME Cloaking Check: Inspect CNAMEs in answer
+            # 5. CNAME Cloaking & Quarantine Check: Inspect all CNAMEs in answer
             for rrset in response.answer:
                 if rrset.rdtype == dns.rdatatype.CNAME:
-                    cname_raw = rrset[0].target.to_text()
-                    cname_target = policy_engine.normalize_domain(cname_raw) or cname_raw.strip().rstrip(".").lower()
-                    cname_decision, cname_reason = policy_engine.evaluate(cname_target)
-                    if cname_decision != PolicyDecision.ALLOW:
-                        self.blocked_queries += 1
-                        self._enqueue_log(domain, rdtype, cname_decision.value, f"cname_cloaked:{cname_reason}", client_ip)
-                        return self._build_nxdomain_response(request).to_wire()
+                    for rdata in rrset:
+                        cname_raw = rdata.target.to_text()
+                        cname_target = policy_engine.normalize_domain(cname_raw) or cname_raw.strip().rstrip(".").lower()
+                        if quarantine_manager.is_domain_quarantined(cname_target):
+                            self.blocked_queries += 1
+                            self._enqueue_log(domain, rdtype, "BLOCK_USER", "cname_cloaked:quarantine_enforced", client_ip)
+                            return self._build_nxdomain_response(request).to_wire()
+                        cname_decision, cname_reason = policy_engine.evaluate(cname_target)
+                        if cname_decision != PolicyDecision.ALLOW:
+                            self.blocked_queries += 1
+                            self._enqueue_log(domain, rdtype, cname_decision.value, f"cname_cloaked:{cname_reason}", client_ip)
+                            return self._build_nxdomain_response(request).to_wire()
 
-            self.cache.put(domain, rdtype, response)
+            self.cache.put(domain, rdtype, response, rdclass)
             self._enqueue_log(domain, rdtype, "ALLOW", "upstream_resolved", client_ip)
             return response.to_wire()
 
-        # If upstream resolution fails, synthesize SERVFAIL
+        # If upstream resolution fails, synthesize SERVFAIL (never cached)
         servfail = dns.message.make_response(request)
         servfail.set_rcode(dns.rcode.SERVFAIL)
         self._enqueue_log(domain, rdtype, "SERVFAIL", "upstream_timeout", client_ip)
@@ -405,7 +471,7 @@ class AsyncDnsServer:
     def _build_safesearch_a_response(
         self,
         request: dns.message.Message,
-        ip: str,
+        ips: Any,
         cname_target: Optional[str] = None
     ) -> dns.message.Message:
         """Synthesizes an authoritative A record response for SafeSearch enforcement."""
@@ -413,20 +479,20 @@ class AsyncDnsServer:
         response.flags |= dns.flags.AA | dns.flags.RA
         response.set_rcode(dns.rcode.NOERROR)
         qname = request.question[0].name
+        ip_list = [ips] if isinstance(ips, str) else list(ips)
 
-        # If CNAME target is specified and not self-referential, include both CNAME and A records
         if cname_target and qname.to_text().rstrip(".").lower() != cname_target.rstrip(".").lower():
             cname_rdata = dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.CNAME, cname_target)
             cname_rrset = dns.rrset.from_rdata(qname, 300, cname_rdata)
             response.answer.append(cname_rrset)
 
             target_name = dns.name.from_text(cname_target)
-            a_rdata = dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.A, ip)
-            a_rrset = dns.rrset.from_rdata(target_name, 300, a_rdata)
+            a_rdatas = [dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.A, ip) for ip in ip_list]
+            a_rrset = dns.rrset.from_rdata_list(target_name, 300, a_rdatas)
             response.answer.append(a_rrset)
         else:
-            a_rdata = dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.A, ip)
-            a_rrset = dns.rrset.from_rdata(qname, 300, a_rdata)
+            a_rdatas = [dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.A, ip) for ip in ip_list]
+            a_rrset = dns.rrset.from_rdata_list(qname, 300, a_rdatas)
             response.answer.append(a_rrset)
 
         return response
@@ -448,100 +514,172 @@ class AsyncDnsServer:
             pass
         return response
 
-    def _handle_safesearch(
+    async def _resolve_youtube_restricted_ips(self) -> List[str]:
+        """Dynamically resolves restrictmoderate.youtube.com A records (cached 300s) with verified fallback."""
+        if bool(os.environ.get("LEMON_TEST_MODE")):
+            return [YOUTUBE_RESTRICT_FALLBACK_IP]
+
+        now = time_authority.now()
+        cached = self._safesearch_ip_cache.get(YOUTUBE_RESTRICT_CNAME)
+        if cached and now < cached[1]:
+            return cached[0]
+
+        try:
+            q = dns.message.make_query(YOUTUBE_RESTRICT_CNAME, "A")
+            resp = await self._resolve_upstream(q)
+            if resp and resp.rcode() == dns.rcode.NOERROR:
+                ips = []
+                for rrset in resp.answer:
+                    if rrset.rdtype == dns.rdatatype.A:
+                        for rdata in rrset:
+                            ip = str(rdata.address)
+                            if is_valid_ipv4(ip):
+                                ips.append(ip)
+                if ips:
+                    self._safesearch_ip_cache[YOUTUBE_RESTRICT_CNAME] = (ips, now + 300.0)
+                    return ips
+        except Exception as e:
+            logger.debug(f"YouTube restricted resolve fallback: {e}")
+
+        return [YOUTUBE_RESTRICT_FALLBACK_IP]
+
+    async def _handle_youtube_restricted_async(
         self,
         request: dns.message.Message,
         domain: str,
         rdtype: int
     ) -> Optional[dns.message.Message]:
-        """
-        Enforces authoritative SafeSearch rewrites on Google, Bing, DuckDuckGo, Brave,
-        and optionally YouTube. Returns None if domain is not a target search engine.
-        """
-        # 1. Google Search domains -> forcesafesearch.google.com (216.239.38.120)
-        if is_google_search_domain(domain):
-            if rdtype == dns.rdatatype.A:
-                return self._build_safesearch_a_response(request, "216.239.38.120", "forcesafesearch.google.com.")
-            elif rdtype in (dns.rdatatype.AAAA, dns.rdatatype.HTTPS, dns.rdatatype.SVCB):
-                return self._build_nodata_response(request)
-            else:
-                return self._build_nodata_response(request)
+        if not (policy_engine.youtube_restricted_enabled and is_youtube_domain(domain)):
+            return None
+        if rdtype == dns.rdatatype.A:
+            ips = await self._resolve_youtube_restricted_ips()
+            return self._build_safesearch_a_response(request, ips, YOUTUBE_RESTRICT_CNAME)
+        return self._build_nodata_response(request)
 
-        # 2. Bing Search domains -> strict.bing.com (204.79.197.220)
-        if is_bing_search_domain(domain):
-            if rdtype == dns.rdatatype.A:
-                return self._build_safesearch_a_response(request, "204.79.197.220", "strict.bing.com.")
-            elif rdtype in (dns.rdatatype.AAAA, dns.rdatatype.HTTPS, dns.rdatatype.SVCB):
-                return self._build_nodata_response(request)
-            else:
-                return self._build_nodata_response(request)
-
-        # 3. DuckDuckGo Search -> safe.duckduckgo.com (20.207.72.188)
-        if is_duckduckgo_search_domain(domain):
-            if rdtype == dns.rdatatype.A:
-                return self._build_safesearch_a_response(request, "20.207.72.188", "safe.duckduckgo.com.")
-            elif rdtype in (dns.rdatatype.AAAA, dns.rdatatype.HTTPS, dns.rdatatype.SVCB):
-                return self._build_nodata_response(request)
-            else:
-                return self._build_nodata_response(request)
-
-        # 4. Brave Search -> safe.search.brave.com (108.158.46.60)
-        if is_brave_search_domain(domain):
-            if rdtype == dns.rdatatype.A:
-                return self._build_safesearch_a_response(request, "108.158.46.60", "safe.search.brave.com.")
-            elif rdtype in (dns.rdatatype.AAAA, dns.rdatatype.HTTPS, dns.rdatatype.SVCB):
-                return self._build_nodata_response(request)
-            else:
-                return self._build_nodata_response(request)
-
-        # 5. YouTube Restricted Mode (Optional separate toggle)
-        if policy_engine.youtube_restricted_enabled and is_youtube_domain(domain):
-            if rdtype == dns.rdatatype.A:
-                return self._build_safesearch_a_response(request, "216.239.38.119", "restrictmoderate.youtube.com.")
-            elif rdtype in (dns.rdatatype.AAAA, dns.rdatatype.HTTPS, dns.rdatatype.SVCB):
-                return self._build_nodata_response(request)
-            else:
-                return self._build_nodata_response(request)
-
-        return None
+    def _handle_youtube_restricted(
+        self,
+        request: dns.message.Message,
+        domain: str,
+        rdtype: int
+    ) -> Optional[dns.message.Message]:
+        """Synchronous YouTube Restricted Mode evaluator."""
+        if not (policy_engine.youtube_restricted_enabled and is_youtube_domain(domain)):
+            return None
+        if rdtype == dns.rdatatype.A:
+            return self._build_safesearch_a_response(request, YOUTUBE_RESTRICT_FALLBACK_IP, YOUTUBE_RESTRICT_CNAME)
+        return self._build_nodata_response(request)
 
     async def _resolve_upstream(self, request: dns.message.Message) -> Optional[dns.message.Message]:
         shield_info = upstream_manager.get_shield_upstream_info()
-        primary = shield_info.get("primary_ip") or "94.140.14.14"
-        secondary = shield_info.get("secondary_ip") or "94.140.15.15"
+        primary = shield_info.get("primary_ip") or "1.1.1.1"
+        secondary = shield_info.get("secondary_ip") or "1.0.0.1"
+        doh_url = shield_info.get("doh_url")
 
-        upstreams = [primary]
-        if secondary and secondary not in upstreams:
-            upstreams.append(secondary)
+        upstreams: List[str] = []
+        for candidate in (primary, secondary):
+            if candidate and is_valid_ipv4(candidate) and candidate not in upstreams:
+                upstreams.append(candidate)
+        if not upstreams:
+            upstreams = ["1.1.1.1", "1.0.0.1"]
 
         loop = asyncio.get_running_loop()
+        executor = self._get_executor()
+        last_error_resp: Optional[dns.message.Message] = None
 
+        # 1. Try configured UDP/53 (with automatic TCP/53 fallback on truncation or error)
         for upstream in upstreams:
             try:
-                # Resolve via UDP asynchronously in executor with SIO_UDP_CONNRESET socket
                 resp = await loop.run_in_executor(
-                    None,
-                    lambda u=upstream: self._sync_resolve_udp(request, u, timeout=1.8)
+                    executor,
+                    lambda u=upstream: self._sync_resolve_udp(request, u, timeout=1.2)
                 )
                 if resp:
-                    return resp
+                    if resp.flags & dns.flags.TC:
+                        try:
+                            tcp_resp = await loop.run_in_executor(
+                                executor,
+                                lambda u=upstream: dns.query.tcp(request, u, timeout=1.5)
+                            )
+                            if tcp_resp:
+                                resp = tcp_resp
+                        except Exception:
+                            pass
+                    if resp.rcode() in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
+                        return resp
+                    last_error_resp = resp
+                    continue
             except Exception:
                 try:
-                    # Fallback to TCP if UDP is truncated or fails
                     resp = await loop.run_in_executor(
-                        None,
-                        lambda u=upstream: dns.query.tcp(request, u, timeout=2.0)
+                        executor,
+                        lambda u=upstream: dns.query.tcp(request, u, timeout=1.5)
                     )
-                    if resp:
+                    if resp and resp.rcode() in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
                         return resp
+                    if resp:
+                        last_error_resp = resp
                 except Exception:
                     continue
-        return None
 
-    def _sync_resolve_udp(self, request: dns.message.Message, upstream: str, timeout: float = 1.8) -> Optional[dns.message.Message]:
-        """Performs UDP upstream resolution with non-blocking socket protection."""
+        # 2. Fallback to DNS-over-HTTPS (port 443) using direct IP if UDP/TCP 53 is blocked by network/ISP
+        doh_ip_urls = []
+        if primary == "94.140.14.15":
+            doh_ip_urls.append("https://94.140.14.15/dns-query")
+        elif primary == "94.140.14.14":
+            doh_ip_urls.append("https://94.140.14.14/dns-query")
+        elif primary in ("1.1.1.1", "1.0.0.1"):
+            doh_ip_urls.append("https://1.1.1.1/dns-query")
+        elif doh_url and primary:
+            # Avoid DNS loop: only use direct-IP DoH endpoints
+            pass
+        if "https://1.1.1.1/dns-query" not in doh_ip_urls and not shield_info.get("overrides_local_toggles"):
+            doh_ip_urls.append("https://1.1.1.1/dns-query")
+
+        wire_q = request.to_wire()
+        for url in doh_ip_urls:
+            try:
+                async with httpx.AsyncClient(timeout=2.0) as client:
+                    r = await client.post(
+                        url,
+                        content=wire_q,
+                        headers={
+                            "Content-Type": "application/dns-message",
+                            "Accept": "application/dns-message",
+                        },
+                    )
+                if r.status_code == 200 and "dns-message" in r.headers.get("content-type", "").lower():
+                    doh_resp = dns.message.from_wire(r.content)
+                    doh_resp.id = request.id
+                    if doh_resp.rcode() in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
+                        return doh_resp
+            except Exception:
+                continue
+
+        # 3. Last-resort fallback to captured adapter DHCP DNS (keeps captive portals & local router DNS alive)
+        for dhcp_ip in self._fallback_dhcp_ips:
+            if dhcp_ip in upstreams:
+                continue
+            try:
+                resp = await loop.run_in_executor(
+                    executor,
+                    lambda u=dhcp_ip: self._sync_resolve_udp(request, u, timeout=1.2)
+                )
+                if resp and resp.rcode() in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
+                    return resp
+            except Exception:
+                continue
+
+        return last_error_resp
+
+    def _sync_resolve_udp(self, request: dns.message.Message, upstream: str, timeout: float = 1.2) -> Optional[dns.message.Message]:
+        """Performs UDP upstream resolution with Windows SIO_UDP_CONNRESET socket protection."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
+            if sys.platform == "win32":
+                try:
+                    sock.ioctl(SIO_UDP_CONNRESET, False)
+                except Exception:
+                    pass
             sock.settimeout(timeout)
             return dns.query.udp(request, upstream, timeout=timeout, sock=sock)
         finally:
@@ -632,15 +770,20 @@ class AsyncDnsServer:
         try:
             peer = writer.get_extra_info("peername")
             client_ip = peer[0] if peer else "127.0.0.1"
-            # TCP DNS prefix is 2 bytes length
-            length_bytes = await reader.readexactly(2)
-            length = int.from_bytes(length_bytes, "big")
-            data = await reader.readexactly(length)
+            while True:
+                try:
+                    length_bytes = await asyncio.wait_for(reader.readexactly(2), timeout=5.0)
+                except asyncio.IncompleteReadError:
+                    break
+                length = int.from_bytes(length_bytes, "big")
+                if length <= 0 or length > 65535:
+                    break
+                data = await asyncio.wait_for(reader.readexactly(length), timeout=5.0)
 
-            resp_data = await self.handle_query(data, client_ip)
-            if resp_data:
-                writer.write(len(resp_data).to_bytes(2, "big") + resp_data)
-                await writer.drain()
+                resp_data = await self.handle_query(data, client_ip)
+                if resp_data:
+                    writer.write(len(resp_data).to_bytes(2, "big") + resp_data)
+                    await writer.drain()
         except Exception as e:
             logger.debug(f"TCP DNS error: {e}")
         finally:

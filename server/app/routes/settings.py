@@ -32,7 +32,6 @@ async def get_settings(db: AsyncSession = Depends(get_db)):
         block_threats_enabled=kv.get("block_threats_enabled", True),
         block_adult_enabled=kv.get("block_adult_enabled", False),
         block_ads_trackers_enabled=kv.get("block_ads_trackers_enabled", False),
-        safe_search_enabled=kv.get("safe_search_enabled", True),
         youtube_restricted_enabled=kv.get("youtube_restricted_enabled", False),
         blackout_start=kv.get("blackout_start", f"{default_cfg.BLACKOUT_START_HOUR:02d}:{default_cfg.BLACKOUT_START_MINUTE:02d}"),
         blackout_end=kv.get("blackout_end", f"{default_cfg.BLACKOUT_END_HOUR:02d}:{default_cfg.BLACKOUT_END_MINUTE:02d}"),
@@ -77,21 +76,39 @@ async def update_settings(req: SettingsUpdateRequest, db: AsyncSession = Depends
             policy_engine.block_adult_enabled = bool(val)
         elif key == "block_ads_trackers_enabled" and val is not None:
             policy_engine.block_ads_trackers_enabled = bool(val)
-        elif key == "safe_search_enabled" and val is not None:
-            policy_engine.safe_search_enabled = bool(val)
         elif key == "youtube_restricted_enabled" and val is not None:
             policy_engine.youtube_restricted_enabled = bool(val)
+        elif key == "blackout_start" and isinstance(val, str) and ":" in val:
+            try:
+                from app.services.blackout_manager import blackout_manager
+                h, m = map(int, val.split(":", 1))
+                if 0 <= h <= 23 and 0 <= m <= 59:
+                    blackout_manager.start_hour = h
+                    blackout_manager.start_minute = m
+            except Exception:
+                pass
+        elif key == "blackout_end" and isinstance(val, str) and ":" in val:
+            try:
+                from app.services.blackout_manager import blackout_manager
+                h, m = map(int, val.split(":", 1))
+                if 0 <= h <= 23 and 0 <= m <= 59:
+                    blackout_manager.end_hour = h
+                    blackout_manager.end_minute = m
+            except Exception:
+                pass
 
     await db.commit()
 
-    # Clear DNS caches, apply updated browser policies, and flush OS resolver cache
+    # Clear DNS caches, apply updated browser policies (preserving DoH-off if Shield is ON), and flush OS resolver cache
     from app.services.dns_server import dns_server
     from app.services.dns_windows import windows_dns_enforcer
+    import app.routes.dns as dns_routes
     dns_server.cache.invalidate()
+    dns_server._safesearch_ip_cache.clear()
     try:
         await windows_dns_enforcer.apply_browser_policies(
-            policy_engine.safe_search_enabled,
-            policy_engine.youtube_restricted_enabled
+            policy_engine.youtube_restricted_enabled,
+            shield_active=bool(dns_routes.MANUAL_DNS_ENABLED),
         )
     except Exception:
         pass

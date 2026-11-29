@@ -36,7 +36,6 @@ class DomainPolicyEngine:
         self.block_threats_enabled: bool = True
         self.block_adult_enabled: bool = False
         self.block_ads_trackers_enabled: bool = False
-        self.safe_search_enabled: bool = True
         self.youtube_restricted_enabled: bool = False
 
     @staticmethod
@@ -107,8 +106,6 @@ class DomainPolicyEngine:
                             self.block_adult_enabled = bool(val)
                         elif row.key == "block_ads_trackers_enabled":
                             self.block_ads_trackers_enabled = bool(val)
-                        elif row.key == "safe_search_enabled":
-                            self.safe_search_enabled = bool(val)
                         elif row.key == "youtube_restricted_enabled":
                             self.youtube_restricted_enabled = bool(val)
                     except Exception:

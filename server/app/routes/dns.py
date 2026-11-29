@@ -1,6 +1,8 @@
 """
 Lemon DNS Firewall & Blackout API Endpoints.
 """
+import logging
+import os
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, desc
@@ -11,6 +13,7 @@ from app.core.security import time_authority
 from app.models.db_models import DomainRuleModel, DnsQueryLogModel, SettingsModel, DomainChangeRequestModel
 from app.models.schema import (
     DnsStatusResponse, DnsToggleResponse, BlackoutInfo,
+    FocusModeInfo, FocusTimerStartRequest, FocusTimerResponse,
     DomainRuleDTO, DomainRuleCreateRequest, DnsQueryLogDTO,
     DnsDesiredStateRequest, DnsDesiredStateResponse,
     PendingRemovalDTO, DomainChangeRequestDTO
@@ -19,11 +22,14 @@ from app.services.blackout_manager import blackout_manager
 from app.services.dns_engine import policy_engine
 from app.services.dns_server import dns_server
 from app.services.domain_queue import domain_queue_manager
+from app.services.focus_timer import focus_timer_manager
 from app.services.quarantine_manager import quarantine_manager
 from app.services.strict_mode import strict_mode_manager
 from app.services.dns_windows import windows_dns_enforcer
 from app.services.upstream_manager import upstream_manager
 from pydantic import BaseModel
+
+logger = logging.getLogger("lemon.routes.dns")
 
 router = APIRouter(prefix="/api/v1/dns", tags=["DNS Firewall"])
 
@@ -51,6 +57,7 @@ async def restore_dns_state_on_startup():
     """Restores persistent DNS protection state and physical adapter bindings upon system startup."""
     global MANUAL_DNS_ENABLED
     await upstream_manager.load_settings()
+    await focus_timer_manager.load_from_db()
 
     persisted_enabled = True
     try:
@@ -63,19 +70,35 @@ async def restore_dns_state_on_startup():
     except Exception:
         pass
 
+    if focus_timer_manager.is_focus_active():
+        persisted_enabled = True
+
+    is_test = bool(os.environ.get("LEMON_TEST_MODE"))
     if persisted_enabled and dns_server.is_running:
-        MANUAL_DNS_ENABLED = True
+        if not windows_dns_enforcer.is_elevated() and not is_test:
+            MANUAL_DNS_ENABLED = False
+            logger.warning(
+                "Persisted DNS Shield is enabled, but Lemon is NOT running with Administrator privileges. "
+                "Skipping automatic Wi-Fi DNS routing to prevent unrecoverable Wi-Fi lockouts. Launch via run_elevated.bat."
+            )
+            return
+
         ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_shield()
-        logger.info(f"Startup DNS shield restoration: ok={ok}, msg={msg}")
+        MANUAL_DNS_ENABLED = bool(ok)
+        logger.info(f"Startup DNS shield restoration: ok={ok}, reason={reason}, msg={msg}")
     else:
         MANUAL_DNS_ENABLED = False
-        if upstream_manager.always_on_enabled:
-            always_info = upstream_manager.get_always_on_upstream_info()
-            await windows_dns_enforcer.set_adapter_dns_pause(
-                True, always_info["primary_ip"], always_info.get("secondary_ip")
-            )
-        else:
-            await windows_dns_enforcer.set_adapter_dns_pause(False)
+        # Only touch physical adapters on pause/off if elevated (or if shield was left routed)
+        if windows_dns_enforcer.is_elevated() and not is_test:
+            if upstream_manager.always_on_enabled:
+                always_info = upstream_manager.get_always_on_upstream_info()
+                await windows_dns_enforcer.set_adapter_dns_pause(
+                    True, always_info["primary_ip"], always_info.get("secondary_ip")
+                )
+            else:
+                diag = await windows_dns_enforcer.get_detailed_adapter_status()
+                if diag.get("is_shield_routed"):
+                    await windows_dns_enforcer.set_adapter_dns_pause(False)
 
 class UpstreamConfigRequest(BaseModel):
     shield_upstream_id: Optional[str] = None
@@ -99,10 +122,14 @@ async def update_upstreams(req: UpstreamConfigRequest):
         always_on_custom=req.always_on_upstream_custom,
     )
     dns_server.cache.invalidate()
+    dns_server._safesearch_ip_cache.clear()
+    await windows_dns_enforcer.flush_dns_cache()
 
     # Immediately apply to active network state
-    if MANUAL_DNS_ENABLED or blackout_manager.is_blackout_active():
-        await windows_dns_enforcer.set_adapter_dns_shield()
+    if MANUAL_DNS_ENABLED:
+        diag = await windows_dns_enforcer.get_detailed_adapter_status()
+        if not diag.get("is_shield_routed"):
+            await windows_dns_enforcer.set_adapter_dns_shield()
     else:
         if upstream_manager.always_on_enabled:
             always_info = upstream_manager.get_always_on_upstream_info()
@@ -118,9 +145,10 @@ async def update_upstreams(req: UpstreamConfigRequest):
 async def get_dns_status(db: AsyncSession = Depends(get_db)):
     await upstream_manager.load_settings()
     blackout_active = blackout_manager.is_blackout_active()
+    focus_status = focus_timer_manager.get_status()
 
-    # Effective protection is active if manual is on OR blackout is active
-    effective = MANUAL_DNS_ENABLED or blackout_active
+    # Effective protection is active if manual is on OR blackout is active OR focus timer is active
+    effective = MANUAL_DNS_ENABLED or blackout_active or bool(focus_status["active"])
 
     # Counts
     user_rules_res = await db.execute(select(DomainRuleModel))
@@ -136,11 +164,11 @@ async def get_dns_status(db: AsyncSession = Depends(get_db)):
         dns_enabled=MANUAL_DNS_ENABLED,
         effective_protection_active=effective,
         blackout=BlackoutInfo(**blackout_manager.get_blackout_info()),
-        quarantine_active=False,
+        focus_mode=FocusModeInfo(**focus_status),
+        quarantine_active=quarantine_manager.is_any_quarantine_active(),
         block_threats_enabled=policy_engine.block_threats_enabled,
         block_adult_enabled=policy_engine.block_adult_enabled,
         block_ads_trackers_enabled=policy_engine.block_ads_trackers_enabled,
-        safe_search_enabled=policy_engine.safe_search_enabled,
         youtube_restricted_enabled=policy_engine.youtube_restricted_enabled,
         threats_count=len(policy_engine.threat_blocklist),
         adult_count=len(policy_engine.adult_blocklist),
@@ -201,10 +229,91 @@ async def enable_dns():
         blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
     )
 
+@router.get("/focus-timer", response_model=FocusTimerResponse)
+async def get_focus_timer():
+    status_dict = focus_timer_manager.get_status()
+    return FocusTimerResponse(
+        success=True,
+        message="Focus Mode active" if status_dict["active"] else "Focus Mode inactive",
+        dns_enabled=MANUAL_DNS_ENABLED,
+        focus_mode=FocusModeInfo(**status_dict),
+    )
+
+@router.post("/focus-timer", response_model=FocusTimerResponse)
+async def start_focus_timer(req: FocusTimerStartRequest):
+    """
+    Starts (or extends) Focus Mode Timer for the specified hours & minutes.
+    Forces DNS Shield ON and strictly prevents disabling DNS Shield until timer expires.
+    """
+    global MANUAL_DNS_ENABLED
+    total_seconds = (req.hours * 3600) + (req.minutes * 60)
+    if total_seconds <= 0:
+        raise HTTPException(status_code=400, detail="Focus timer duration must be at least 1 minute.")
+
+    if focus_timer_manager.is_focus_active():
+        rem = focus_timer_manager.seconds_remaining()
+        if total_seconds <= rem:
+            raise HTTPException(
+                status_code=400,
+                detail="Focus Mode is already active and cannot be shortened or cancelled early."
+            )
+
+    await upstream_manager.load_settings()
+
+    # Ensure DNS resolver is running and physical adapter DNS Shield is bound BEFORE locking timer
+    if not dns_server.is_running:
+        try:
+            await dns_server.start()
+        except Exception as e:
+            return FocusTimerResponse(
+                success=False,
+                message=f"Cannot start Focus Mode: DNS resolver failed to start ({e}).",
+                dns_enabled=MANUAL_DNS_ENABLED,
+                focus_mode=FocusModeInfo(**focus_timer_manager.get_status()),
+            )
+
+    ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_shield()
+    if not ok:
+        return FocusTimerResponse(
+            success=False,
+            message=f"Cannot start Focus Mode: {msg}",
+            dns_enabled=MANUAL_DNS_ENABLED,
+            focus_mode=FocusModeInfo(**focus_timer_manager.get_status()),
+        )
+
+    MANUAL_DNS_ENABLED = True
+    await _persist_dns_enabled(True)
+    dns_server.cache.invalidate()
+    await windows_dns_enforcer.flush_dns_cache()
+
+    try:
+        timer_status = await focus_timer_manager.start_timer(req.hours, req.minutes)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    return FocusTimerResponse(
+        success=True,
+        message=f"Focus Mode started for {req.hours}h {req.minutes}m. DNS Shield is strictly locked ON.",
+        dns_enabled=True,
+        focus_mode=FocusModeInfo(**timer_status),
+    )
+
 @router.post("/disable", response_model=DnsToggleResponse)
 async def disable_dns():
     global MANUAL_DNS_ENABLED
     await upstream_manager.load_settings()
+
+    # 0. Authoritative Focus Mode Timer check: Cannot disable while timer is active.
+    if focus_timer_manager.is_focus_active():
+        rem = int(focus_timer_manager.seconds_remaining())
+        h, m, s = rem // 3600, (rem % 3600) // 60, rem % 60
+        return DnsToggleResponse(
+            success=False,
+            dns_enabled=True,
+            reason="FOCUS_MODE_ACTIVE",
+            message=f"DNS Shield cannot be turned off while Focus Mode timer is active ({h:02d}:{m:02d}:{s:02d} remaining).",
+            blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
+        )
 
     # 1. Authoritative Blackout check: Rejected if Blackout is active. No backdoor.
     allowed, rejection_payload = blackout_manager.validate_dns_disable_request()
@@ -231,9 +340,6 @@ async def disable_dns():
             blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
         )
 
-    MANUAL_DNS_ENABLED = False
-    await _persist_dns_enabled(False)
-
     # Apply Always-On Upstream if enabled, otherwise reset to DHCP
     if upstream_manager.always_on_enabled:
         always_info = upstream_manager.get_always_on_upstream_info()
@@ -243,10 +349,24 @@ async def disable_dns():
     else:
         ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_pause(False)
 
+    if not ok:
+        return DnsToggleResponse(
+            success=False,
+            dns_enabled=MANUAL_DNS_ENABLED,
+            reason=reason,
+            message=msg,
+            blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
+        )
+
+    MANUAL_DNS_ENABLED = False
+    await _persist_dns_enabled(False)
+    dns_server.cache.invalidate()
+    await windows_dns_enforcer.flush_dns_cache()
+
     return DnsToggleResponse(
-        success=ok,
+        success=True,
         dns_enabled=False,
-        reason=None if ok else reason,
+        reason=None,
         message=msg,
         blackout=BlackoutInfo(**blackout_manager.get_blackout_info())
     )
@@ -313,6 +433,8 @@ async def set_dns_desired_state(req: DnsDesiredStateRequest):
 
         MANUAL_DNS_ENABLED = True
         await _persist_dns_enabled(True)
+        dns_server.cache.invalidate()
+        await windows_dns_enforcer.flush_dns_cache()
         return DnsDesiredStateResponse(
             requested_enabled=True,
             current_enabled=True,
@@ -325,7 +447,22 @@ async def set_dns_desired_state(req: DnsDesiredStateRequest):
             strict_mode_active=strict_locked
         )
 
-    # If requesting to DISABLE: check Blackout, Quarantine, and Strict Mode
+    # If requesting to DISABLE: check Focus Mode, Blackout, Quarantine, and Strict Mode
+    if focus_timer_manager.is_focus_active():
+        rem = int(focus_timer_manager.seconds_remaining())
+        h, m, s = rem // 3600, (rem % 3600) // 60, rem % 60
+        return DnsDesiredStateResponse(
+            requested_enabled=False,
+            current_enabled=True,
+            success=False,
+            blocked=True,
+            reason="FOCUS_MODE_ACTIVE",
+            message=f"DNS Shield cannot be turned off while Focus Mode timer is active ({h:02d}:{m:02d}:{s:02d} remaining).",
+            blackout=blackout_info,
+            quarantine_active=quarantine_active,
+            strict_mode_active=strict_locked
+        )
+
     allowed, rejection = blackout_manager.validate_dns_disable_request()
     if not allowed and rejection:
         return DnsDesiredStateResponse(
@@ -366,9 +503,7 @@ async def set_dns_desired_state(req: DnsDesiredStateRequest):
             strict_mode_active=True
         )
 
-    # Checks passed -> disable
-    MANUAL_DNS_ENABLED = False
-    await _persist_dns_enabled(False)
+    # Revert adapters first before updating state
     if upstream_manager.always_on_enabled:
         always_info = upstream_manager.get_always_on_upstream_info()
         ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_pause(
@@ -377,12 +512,30 @@ async def set_dns_desired_state(req: DnsDesiredStateRequest):
     else:
         ok, reason, msg = await windows_dns_enforcer.set_adapter_dns_pause(False)
 
+    if not ok:
+        return DnsDesiredStateResponse(
+            requested_enabled=False,
+            current_enabled=MANUAL_DNS_ENABLED,
+            success=False,
+            blocked=True,
+            reason=reason,
+            message=msg,
+            blackout=blackout_info,
+            quarantine_active=quarantine_active,
+            strict_mode_active=strict_locked
+        )
+
+    MANUAL_DNS_ENABLED = False
+    await _persist_dns_enabled(False)
+    dns_server.cache.invalidate()
+    await windows_dns_enforcer.flush_dns_cache()
+
     return DnsDesiredStateResponse(
         requested_enabled=False,
         current_enabled=False,
-        success=ok,
-        blocked=not ok,
-        reason=None if ok else reason,
+        success=True,
+        blocked=False,
+        reason=None,
         message=msg,
         blackout=blackout_info,
         quarantine_active=quarantine_active,
@@ -480,6 +633,7 @@ async def add_domain_rule(req: DomainRuleCreateRequest, db: AsyncSession = Depen
         target = new_rule
 
     # Refresh policy engine and invalidate DNS caches
+    policy_engine.user_allowlist.discard(norm)
     policy_engine.user_blocklist.add(norm)
     dns_server.cache.invalidate(norm)
     await windows_dns_enforcer.flush_dns_cache()

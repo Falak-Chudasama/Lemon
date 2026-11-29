@@ -36,6 +36,9 @@ export const api = {
   getDnsStatus: () => request<any>('/dns/status'),
   enableDns: () => request<any>('/dns/enable', { method: 'POST' }),
   disableDns: () => request<any>('/dns/disable', { method: 'POST' }),
+  getFocusTimerStatus: () => request<any>('/dns/focus-timer'),
+  startFocusTimer: (hours: number, minutes: number) =>
+    request<any>('/dns/focus-timer', { method: 'POST', body: JSON.stringify({ hours, minutes }) }),
   getUpstreams: () => request<any>('/dns/upstreams'),
   updateUpstreams: (config: {
     shield_upstream_id?: string;

@@ -73,6 +73,7 @@ async def init_db() -> None:
             "block_threats_enabled": True,
             "block_adult_enabled": False,
             "block_ads_trackers_enabled": False,
+            "youtube_restricted_enabled": False,
             "blackout_start": f"{settings.BLACKOUT_START_HOUR:02d}:{settings.BLACKOUT_START_MINUTE:02d}",
             "blackout_end": f"{settings.BLACKOUT_END_HOUR:02d}:{settings.BLACKOUT_END_MINUTE:02d}",
             "upstream_dns_primary": settings.UPSTREAM_DNS_PRIMARY,

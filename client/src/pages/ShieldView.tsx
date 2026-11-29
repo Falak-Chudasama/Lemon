@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../lib/api'
 import { playEnter, playFailed, playNotification } from '../lib/sound'
@@ -21,8 +21,9 @@ import {
   Undo2,
   Bug,
   EyeOff,
-  Search,
   Video,
+  AlertTriangle,
+  Timer,
 } from 'lucide-react'
 
 interface UpstreamPreset {
@@ -33,6 +34,8 @@ interface UpstreamPreset {
   secondary_ip: string
   category: string
   description: string
+  overrides_local_toggles?: boolean
+  override_note?: string | null
 }
 
 export default function ShieldView() {
@@ -44,15 +47,23 @@ export default function ShieldView() {
   const [upstreamsData, setUpstreamsData] = useState<any>(null)
 
   // Upstream state
-  const [selectedShieldId, setSelectedShieldId] = useState('adguard_family')
+  const [selectedShieldId, setSelectedShieldId] = useState('cloudflare')
   const [customShieldIp, setCustomShieldIp] = useState('')
-  const [alwaysOnEnabled, setAlwaysOnEnabled] = useState(true)
-  const [selectedAlwaysOnId, setSelectedAlwaysOnId] = useState('adguard_default')
+  const [alwaysOnEnabled, setAlwaysOnEnabled] = useState(false)
+  const [selectedAlwaysOnId, setSelectedAlwaysOnId] = useState('cloudflare_security')
   const [customAlwaysOnIp, setCustomAlwaysOnIp] = useState('')
   const [savingUpstream, setSavingUpstream] = useState(false)
 
-  // Feed toggle states
+  // Toggle states & race guard
+  const [togglingDns, setTogglingDns] = useState(false)
   const [updatingFeed, setUpdatingFeed] = useState<string | null>(null)
+  const mutationEpochRef = useRef(0)
+
+  // Focus Mode Timer states
+  const [focusHours, setFocusHours] = useState<number>(0)
+  const [focusMinutes, setFocusMinutes] = useState<number>(30)
+  const [startingFocus, setStartingFocus] = useState(false)
+  const [focusSecondsLeft, setFocusSecondsLeft] = useState<number>(0)
 
   // Rule creation state & Passcode verification
   const [newDomain, setNewDomain] = useState('')
@@ -83,6 +94,14 @@ export default function ShieldView() {
     return `${s}s`
   }
 
+  function formatFocusCountdown(totalSeconds: number): string {
+    const sTotal = Math.max(0, Math.floor(totalSeconds))
+    const h = Math.floor(sTotal / 3600)
+    const m = Math.floor((sTotal % 3600) / 60)
+    const s = sTotal % 60
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+
   // Lock background body scroll whenever passcode modal is open
   useEffect(() => {
     if (showPasscodeModal) {
@@ -95,6 +114,7 @@ export default function ShieldView() {
   }, [showPasscodeModal])
 
   const loadData = async () => {
+    const startEpoch = mutationEpochRef.current
     try {
       const [statusRes, rulesRes, queriesRes, upstreamsRes] = await Promise.all([
         api.getDnsStatus().catch(() => null),
@@ -103,7 +123,19 @@ export default function ShieldView() {
         api.getUpstreams().catch(() => null),
       ])
 
-      if (statusRes) setStatus(statusRes)
+      // Discard stale poll responses if a user toggle/mutation occurred while fetching
+      if (startEpoch !== mutationEpochRef.current) {
+        return
+      }
+
+      if (statusRes) {
+        setStatus(statusRes)
+        if (statusRes.focus_mode?.active) {
+          setFocusSecondsLeft(Math.max(0, Math.ceil(statusRes.focus_mode.seconds_remaining || 0)))
+        } else {
+          setFocusSecondsLeft(0)
+        }
+      }
       if (Array.isArray(rulesRes)) setRules(rulesRes)
       if (Array.isArray(queriesRes)) setQueries(queriesRes)
       if (upstreamsRes) {
@@ -143,6 +175,7 @@ export default function ShieldView() {
           return r
         })
       )
+      setFocusSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0))
     }, 1000)
     return () => {
       clearInterval(timer)
@@ -151,13 +184,55 @@ export default function ShieldView() {
   }, [])
 
   const isDnsOn = Boolean(status?.dns_enabled)
+  const isFocusActive = Boolean(status?.focus_mode?.active) && focusSecondsLeft > 0
+
+  const handleStartFocusTimer = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault()
+    if (startingFocus) return
+    const h = Math.max(0, Math.min(168, Number(focusHours) || 0))
+    const m = Math.max(0, Math.min(59, Number(focusMinutes) || 0))
+    if (h === 0 && m === 0) {
+      playFailed()
+      showToast('Enter at least 1 minute to start Focus Mode.', 'error')
+      return
+    }
+    setStartingFocus(true)
+    mutationEpochRef.current += 1
+    playEnter()
+    try {
+      const res = await api.startFocusTimer(h, m)
+      if (res.success) {
+        setFocusSecondsLeft(Math.ceil(res.focus_mode?.seconds_remaining || (h * 3600 + m * 60)))
+        setStatus((prev: any) => (prev ? { ...prev, dns_enabled: true, focus_mode: res.focus_mode } : prev))
+        showToast(res.message || `Focus Mode locked DNS Shield ON for ${h}h ${m}m.`, 'success')
+      } else {
+        playFailed()
+        showToast(res.message || 'Failed to start Focus Mode.', 'error')
+      }
+      await loadData()
+    } catch (err: any) {
+      playFailed()
+      showToast(err.message || 'Failed to start Focus Mode.', 'error')
+    } finally {
+      setStartingFocus(false)
+    }
+  }
 
   const handleToggleDns = async () => {
+    if (togglingDns) return
+    if (isDnsOn && isFocusActive) {
+      playFailed()
+      showToast(`DNS Shield is locked ON by Focus Mode (${formatFocusCountdown(focusSecondsLeft)} remaining).`, 'error')
+      return
+    }
+    setTogglingDns(true)
+    mutationEpochRef.current += 1
     playEnter()
     try {
       if (isDnsOn) {
         const res = await api.disableDns()
         if (res.success) {
+          setStatus((prev: any) => (prev ? { ...prev, dns_enabled: false } : prev))
           showToast(res.message || 'DNS Shield paused.', 'info')
         } else {
           playFailed()
@@ -166,42 +241,48 @@ export default function ShieldView() {
       } else {
         const res = await api.enableDns()
         if (res.success) {
+          setStatus((prev: any) => (prev ? { ...prev, dns_enabled: true } : prev))
           showToast(res.message || 'DNS Shield active.', 'success')
         } else {
           playFailed()
           showToast(res.message || 'Failed to enable DNS Shield.', 'error')
         }
       }
-      loadData()
+      await loadData()
     } catch (e: any) {
       playFailed()
       showToast(e.message || 'Operation failed', 'error')
+    } finally {
+      setTogglingDns(false)
     }
   }
 
   const handleToggleFeed = async (
-    feedKey: 'block_threats_enabled' | 'block_adult_enabled' | 'block_ads_trackers_enabled' | 'safe_search_enabled' | 'youtube_restricted_enabled'
+    feedKey: 'block_threats_enabled' | 'block_adult_enabled' | 'block_ads_trackers_enabled' | 'youtube_restricted_enabled'
   ) => {
-    if (!status) return
+    if (!status || updatingFeed) return
     const currentVal = Boolean(status[feedKey])
     const nextVal = !currentVal
 
+    mutationEpochRef.current += 1
     // Immediate optimistic update for zero UI lag
     setStatus((prev: any) => ({ ...prev, [feedKey]: nextVal }))
     setUpdatingFeed(feedKey)
     playEnter()
 
     try {
-      await api.updateSettings({ [feedKey]: nextVal })
+      const updated = await api.updateSettings({ [feedKey]: nextVal })
+      if (updated && typeof updated[feedKey] === 'boolean') {
+        setStatus((prev: any) => ({ ...prev, [feedKey]: updated[feedKey] }))
+      }
       const labelMap: Record<string, string> = {
         block_threats_enabled: 'Threat Intelligence',
         block_adult_enabled: 'Adult Content Blocking',
         block_ads_trackers_enabled: 'Ads & Trackers Blocking',
-        safe_search_enabled: 'SafeSearch Enforcement',
         youtube_restricted_enabled: 'YouTube Restricted Mode',
       }
       showToast(`${labelMap[feedKey] || 'Setting'} is now ${nextVal ? 'active' : 'disabled'}.`, 'success')
-      loadData()
+      await loadData()
     } catch (e: any) {
       // Revert on failure
       setStatus((prev: any) => ({ ...prev, [feedKey]: currentVal }))
@@ -219,6 +300,8 @@ export default function ShieldView() {
     newAlwaysOnId: string,
     newAlwaysOnCustom: string
   ) => {
+    if (savingUpstream) return
+    mutationEpochRef.current += 1
     setSavingUpstream(true)
     playEnter()
     try {
@@ -231,7 +314,7 @@ export default function ShieldView() {
       })
       setUpstreamsData(res)
       showToast('Upstream DNS configuration updated.', 'success')
-      loadData()
+      await loadData()
     } catch (e: any) {
       playFailed()
       showToast(e.message || 'Failed to update upstreams', 'error')
@@ -326,18 +409,23 @@ export default function ShieldView() {
   const isBlackout = status?.blackout?.active
   const presets: UpstreamPreset[] = upstreamsData?.presets || []
   const shieldUpstream = upstreamsData?.shield_upstream || {
-    name: 'AdGuard Family',
-    hostname: 'family.adguard-dns.com',
+    name: 'Cloudflare Standard',
+    hostname: '1.1.1.1',
+    primary_ip: '1.1.1.1',
   }
   const alwaysOnUpstream = upstreamsData?.always_on_upstream || {
-    name: 'AdGuard Standard',
-    hostname: 'dns.adguard-dns.com',
+    name: 'Cloudflare Security',
+    hostname: 'security.cloudflare-dns.com',
   }
 
   return (
     <PageShell
       title="DNS Shield"
-      description="Authoritative resolver listening on 127.0.0.6:53 and [::1]:53. Upstream: AdGuard Family (94.140.14.15)."
+      description={
+        isDnsOn
+          ? `Authoritative resolver listening on 127.0.0.6:53 and [::1]:53. Upstream: ${shieldUpstream.name} (${status?.upstream_primary || shieldUpstream.primary_ip || '1.1.1.1'}).`
+          : 'Local RFC 1035 DNS firewall, category filtering, and domain blocker.'
+      }
       icon={<Shield className="h-5 w-5 text-stone-800 dark:text-stone-200" />}
       actions={
         <button
@@ -393,25 +481,37 @@ export default function ShieldView() {
             </div>
             <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 font-sans">
               {isDnsOn
-                ? `Authoritative resolver listening on 127.0.0.6:53 and [::1]:53. Upstream: ${shieldUpstream.name} (${status?.upstream_primary || '94.140.14.15'}).`
+                ? `Authoritative resolver listening on 127.0.0.6:53 and [::1]:53. Upstream: ${shieldUpstream.name} (${status?.upstream_primary || shieldUpstream.primary_ip || '1.1.1.1'}).`
                 : alwaysOnEnabled
                 ? `DNS Shield paused. System is protected by ${alwaysOnUpstream.name}.`
-                : 'DNS protection is paused.'}
+                : 'DNS protection is paused (automatic DHCP).'}
             </p>
           </div>
         </div>
 
         {/* Clean Smooth Kinetic Toggle Switch */}
         <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
+          {isFocusActive && isDnsOn && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300">
+              <Lock className="h-3 w-3" />
+              LOCKED
+            </span>
+          )}
           <span className="text-xs font-bold text-stone-500 uppercase tracking-wider font-sans">
-            {isDnsOn ? 'SHIELD ON' : 'SHIELD OFF'}
+            {togglingDns ? 'UPDATING...' : isDnsOn ? 'SHIELD ON' : 'SHIELD OFF'}
           </span>
           <button
             type="button"
             role="switch"
             aria-checked={isDnsOn}
+            disabled={togglingDns || status === null || (isDnsOn && isFocusActive)}
+            title={isDnsOn && isFocusActive ? 'Locked ON by Focus Mode Timer' : undefined}
             onClick={handleToggleDns}
-            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+            className={`relative inline-flex h-7 w-12 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+              togglingDns || status === null || (isDnsOn && isFocusActive)
+                ? 'opacity-50 cursor-not-allowed'
+                : 'cursor-pointer'
+            } ${
               isDnsOn ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
             }`}
           >
@@ -423,6 +523,144 @@ export default function ShieldView() {
           </button>
         </div>
       </div>
+
+      {/* Focus Mode Timer Card */}
+      <div className={`rounded-2xl p-5 sm:p-6 shadow-soft space-y-4 ${isFocusActive ? 'bg-amber-500/10 border border-amber-500/30' : 'glass-card'}`}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 shadow-2xs ${isFocusActive ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400' : 'glass-panel text-amber-500'}`}>
+              <Timer className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-bold text-stone-900 dark:text-stone-50 font-sans">
+                  Focus Mode Timer
+                </h2>
+                {isFocusActive && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-amber-500/20 text-amber-800 dark:text-amber-200">
+                    <Lock className="h-3 w-3" />
+                    Strictly Locked
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-stone-500 dark:text-stone-400 font-sans mt-0.5">
+                {isFocusActive
+                  ? 'DNS Shield is strictly locked ON until this countdown reaches zero. It cannot be turned off early.'
+                  : 'Turns DNS Shield ON and locks it ON for the selected hours and minutes (cannot be turned off early).'}
+              </p>
+            </div>
+          </div>
+
+          {isFocusActive && (
+            <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-stone-900 text-white dark:bg-white dark:text-stone-950 font-mono text-lg sm:text-xl font-extrabold tracking-wider shrink-0 self-start sm:self-center shadow-xs">
+              <Clock className="h-4.5 w-4.5 animate-pulse" />
+              <span>{formatFocusCountdown(focusSecondsLeft)}</span>
+            </div>
+          )}
+        </div>
+
+        {!isFocusActive && (
+          <form onSubmit={handleStartFocusTimer} className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-2 border-t border-stone-200/50 dark:border-stone-800/50">
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="focus-hours" className="text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                  Hours
+                </label>
+                <input
+                  id="focus-hours"
+                  type="number"
+                  min={0}
+                  max={168}
+                  value={focusHours}
+                  onChange={(e) => setFocusHours(Math.max(0, Math.min(168, parseInt(e.target.value || '0', 10) || 0)))}
+                  className="w-20 px-3 py-2 rounded-xl bg-stone-500/10 border border-black/[0.08] dark:border-white/[0.08] text-sm font-mono font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-stone-900 dark:focus:ring-stone-100"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="focus-minutes" className="text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                  Minutes
+                </label>
+                <input
+                  id="focus-minutes"
+                  type="number"
+                  min={0}
+                  max={59}
+                  value={focusMinutes}
+                  onChange={(e) => setFocusMinutes(Math.max(0, Math.min(59, parseInt(e.target.value || '0', 10) || 0)))}
+                  className="w-20 px-3 py-2 rounded-xl bg-stone-500/10 border border-black/[0.08] dark:border-white/[0.08] text-sm font-mono font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-stone-900 dark:focus:ring-stone-100"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 pt-4">
+                {[
+                  { label: '25m', h: 0, m: 25 },
+                  { label: '1h', h: 1, m: 0 },
+                  { label: '2h', h: 2, m: 0 },
+                  { label: '4h', h: 4, m: 0 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setFocusHours(preset.h)
+                      setFocusMinutes(preset.m)
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg glass-panel text-xs font-mono font-semibold text-stone-600 dark:text-stone-300 hover:bg-stone-500/15 transition"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={startingFocus || status === null || (focusHours === 0 && focusMinutes === 0)}
+              className="btn-flat-primary py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold shrink-0 disabled:opacity-40"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>{startingFocus ? 'Locking Shield...' : 'Start Focus Timer'}</span>
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Diagnostic / Safety Warnings */}
+      {status && status.is_admin === false && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-2.5 text-xs sm:text-sm text-amber-800 dark:text-amber-200 font-medium">
+          <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-amber-600" />
+          <span>
+            <strong>Administrator Privileges Required:</strong> Launch Lemon via <span className="font-mono">run_elevated.bat</span> so Windows Wi-Fi DNS routing, browser DoH blocking, and automatic Wi-Fi recovery work reliably.
+          </span>
+        </div>
+      )}
+
+      {status && isDnsOn && status.dns_resolver_listening === false && (
+        <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center gap-2.5 text-xs sm:text-sm text-red-800 dark:text-red-200 font-medium">
+          <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-red-600" />
+          <span>
+            <strong>DNS Listener Offline:</strong> Port 53 is not bound on 127.0.0.6. Toggle Shield OFF or restart elevated to avoid DNS timeouts.
+          </span>
+        </div>
+      )}
+
+      {status && isDnsOn && status.is_shield_routed === false && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-2.5 text-xs sm:text-sm text-amber-800 dark:text-amber-200 font-medium">
+          <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-amber-600" />
+          <span>
+            <strong>Adapter Not Routed:</strong> Active Wi-Fi/Ethernet adapter is not currently pointing to 127.0.0.6. Toggle Shield OFF and ON to rebind.
+          </span>
+        </div>
+      )}
+
+      {shieldUpstream?.overrides_local_toggles && shieldUpstream?.override_note && (
+        <div className="p-4 rounded-2xl bg-blue-500/10 border border-blue-500/20 flex items-center gap-2.5 text-xs sm:text-sm text-blue-800 dark:text-blue-200 font-medium">
+          <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-blue-600" />
+          <span>
+            <strong>{shieldUpstream.name}:</strong> {shieldUpstream.override_note} Switch to <span className="font-semibold">Cloudflare Standard</span> if you want Lemon toggles to have full control.
+          </span>
+        </div>
+      )}
 
       {/* Night Blackout Alert */}
       {isBlackout && (
@@ -436,7 +674,7 @@ export default function ShieldView() {
         </div>
       )}
 
-      {/* 2. Intelligence Feeds & SafeSearch Enforcement Card */}
+      {/* 2. Content Filtering Card */}
       <div className="glass-card rounded-2xl p-5 sm:p-6 shadow-soft space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -445,51 +683,16 @@ export default function ShieldView() {
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold text-stone-900 dark:text-stone-50 font-sans">
-                Content Filtering & SafeSearch
+                Content Filtering
               </h2>
               <p className="text-xs text-stone-500 dark:text-stone-400 font-sans">
-                Authoritative local enforcement across search engines, adult content, threats, and ad tracking.
+                Authoritative local enforcement across threats, adult content, ad tracking, and YouTube Restricted Mode.
               </p>
             </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1 border-t border-stone-200/50 dark:border-stone-800/50">
-          {/* Card 1: SafeSearch Enforcement */}
-          <div className="p-4 rounded-xl glass-panel flex flex-col justify-between space-y-3 border-emerald-500/20">
-            <div>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Search className="h-4 w-4 text-emerald-500" />
-                  <span className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100 font-sans">
-                    Force SafeSearch
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={Boolean(status?.safe_search_enabled ?? true)}
-                  disabled={updatingFeed === 'safe_search_enabled'}
-                  onClick={() => handleToggleFeed('safe_search_enabled')}
-                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                    Boolean(status?.safe_search_enabled ?? true) ? 'bg-stone-900 dark:bg-white' : 'bg-stone-300 dark:bg-stone-700'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white dark:bg-stone-900 shadow-sm transform transition duration-200 ${
-                      Boolean(status?.safe_search_enabled ?? true) ? 'translate-x-4' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1 leading-snug">
-                Authoritative SafeSearch on Google, Bing, DuckDuckGo, and Brave Search.
-              </p>
-            </div>
-            <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 pt-1 font-semibold">
-              {Boolean(status?.safe_search_enabled ?? true) ? 'Active & Enforced' : 'Disabled'}
-            </div>
-          </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1 border-t border-stone-200/50 dark:border-stone-800/50">
 
           {/* Card 2: Security Threats */}
           <div className="p-4 rounded-xl glass-panel flex flex-col justify-between space-y-3">
@@ -717,20 +920,9 @@ export default function ShieldView() {
                 </div>
                 <input
                   type="text"
-                  placeholder="e.g. family.adguard-dns.com"
+                  placeholder="e.g. 1.1.1.1 or dns.quad9.net"
                   value={customShieldIp}
                   onChange={(e) => setCustomShieldIp(e.target.value)}
-                  onBlur={() => {
-                    if (selectedShieldId === 'custom') {
-                      handleSaveUpstreams(
-                        'custom',
-                        customShieldIp,
-                        alwaysOnEnabled,
-                        selectedAlwaysOnId,
-                        customAlwaysOnIp
-                      )
-                    }
-                  }}
                   onFocus={() => setSelectedShieldId('custom')}
                   className={`mt-2 w-full px-2.5 py-1.5 rounded-lg text-xs font-mono border focus:outline-none ${
                     selectedShieldId === 'custom'

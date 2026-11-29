@@ -26,8 +26,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
    } else { ^
        foreach ($a in $adapters) { ^
            Write-Host ('[*] Resetting IPv4 & IPv6 DNS on adapter: ' + $a.Name + ' (' + $a.InterfaceDescription + ')...'); ^
-           Set-DnsClientServerAddress -InterfaceAlias $a.Name -ResetServerAddresses -ErrorAction Continue; ^
-           Set-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv6 -ResetServerAddresses -ErrorAction SilentlyContinue; ^
+           Get-DnsClientServerAddress -InterfaceAlias $a.Name -ErrorAction SilentlyContinue | Set-DnsClientServerAddress -ResetServerAddresses -ErrorAction SilentlyContinue; ^
        } ^
    }; ^
    Enable-NetAdapterBinding -Name 'Wi-Fi' -ComponentId 'ms_tcpip6' -ErrorAction SilentlyContinue; ^

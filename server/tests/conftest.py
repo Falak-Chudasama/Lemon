@@ -11,6 +11,7 @@ from sqlalchemy import text
 from app.core.database import init_db, AsyncSessionFactory
 from app.models.db_models import StrictModeModel
 from app.services.blackout_manager import blackout_manager
+from app.services.focus_timer import focus_timer_manager
 from app.services.quarantine_manager import quarantine_manager
 import app.routes.dns as dns_route_module
 
@@ -18,6 +19,7 @@ import app.routes.dns as dns_route_module
 async def setup_test_environment():
     await init_db()
     dns_route_module.MANUAL_DNS_ENABLED = True
+    await focus_timer_manager.clear()
     async with AsyncSessionFactory() as session:
         cfg = await session.get(StrictModeModel, 1)
         if cfg:

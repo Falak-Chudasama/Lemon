@@ -86,7 +86,7 @@ async def test_cache_invalidation():
 async def test_udp_socket_worker_live_resolution():
     from app.services.dns_server import _UdpSocketWorker
     loop = asyncio.get_running_loop()
-    policy_engine.safe_search_enabled = True
+    policy_engine.youtube_restricted_enabled = True
 
     # Use a dynamic ephemeral loopback port for test
     worker = _UdpSocketWorker(dns_server, "127.0.0.1", 15354, loop)
@@ -95,19 +95,19 @@ async def test_udp_socket_worker_live_resolution():
         # Give worker thread 50ms to bind
         await asyncio.sleep(0.05)
 
-        # Send UDP query
-        req = dns.message.make_query("www.google.com", "A")
+        # Send UDP query for www.youtube.com -> restrictmoderate IP
+        req = dns.message.make_query("www.youtube.com", "A")
         resp = await asyncio.to_thread(dns.query.udp, req, "127.0.0.1", port=15354, timeout=2.0)
         assert resp is not None
         assert resp.rcode() == dns.rcode.NOERROR
-        
-        # Verify SafeSearch IP
+
         found = any(
-            rdata.address == "216.239.38.120"
+            rdata.address == "216.239.38.119"
             for rrset in resp.answer
             if rrset.rdtype == dns.rdatatype.A
             for rdata in rrset
         )
-        assert found is True, "UDP worker did not return forcesafesearch IP over UDP socket"
+        assert found is True, "UDP worker did not return YouTube Restricted IP over UDP socket"
     finally:
+        policy_engine.youtube_restricted_enabled = False
         worker.close()

@@ -180,6 +180,14 @@ class DomainQueueManager:
                         req.resolved_at_utc = now
 
             await session.commit()
+
+        if applied_count > 0:
+            await policy_engine.load_from_db()
+            try:
+                from app.services.dns_server import dns_server
+                dns_server.cache.invalidate()
+            except Exception:
+                pass
         return applied_count
 
 domain_queue_manager = DomainQueueManager()

@@ -124,7 +124,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Activity flush error on shutdown: {e}")
 
-    # Stop DNS server
+    # Stop DNS server & managed watchdog
+    try:
+        from app.services.dns_windows import windows_dns_enforcer
+        windows_dns_enforcer.stop_watchdog()
+    except Exception:
+        pass
+
     try:
         await dns_server.stop()
     except Exception as e:

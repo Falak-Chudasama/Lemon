@@ -73,8 +73,7 @@ class Settings(BaseSettings):
     # If True, spawns collector.py as companion if native C# collector is not running
     ENABLE_PYTHON_COLLECTOR: bool = True
 
-    # SafeSearch & Content Filtering
-    SAFE_SEARCH_ENABLED: bool = True
+    # Content Filtering
     YOUTUBE_RESTRICTED_ENABLED: bool = False
 
     # Blackout Mandatory Schedule (23:00 to 06:00)

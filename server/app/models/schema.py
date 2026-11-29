@@ -211,15 +211,32 @@ class BlackoutInfo(BaseModel):
     end: str = "06:00"
     message: Optional[str] = None
 
+class FocusModeInfo(BaseModel):
+    active: bool = False
+    started_at_utc: float = 0.0
+    expires_at_utc: float = 0.0
+    duration_seconds: int = 0
+    seconds_remaining: float = 0.0
+
+class FocusTimerStartRequest(BaseModel):
+    hours: int = Field(0, ge=0, le=168)
+    minutes: int = Field(0, ge=0, le=59)
+
+class FocusTimerResponse(BaseModel):
+    success: bool
+    message: str
+    dns_enabled: bool
+    focus_mode: FocusModeInfo
+
 class DnsStatusResponse(BaseModel):
     dns_enabled: bool
     effective_protection_active: bool
     blackout: BlackoutInfo
+    focus_mode: Optional[FocusModeInfo] = None
     quarantine_active: bool
     block_threats_enabled: bool
     block_adult_enabled: bool
     block_ads_trackers_enabled: bool
-    safe_search_enabled: bool = True
     youtube_restricted_enabled: bool = False
     threats_count: int
     adult_count: int
@@ -380,7 +397,6 @@ class SettingsDTO(BaseModel):
     block_threats_enabled: bool
     block_adult_enabled: bool
     block_ads_trackers_enabled: bool
-    safe_search_enabled: bool = True
     youtube_restricted_enabled: bool = False
     blackout_start: str
     blackout_end: str
@@ -396,7 +412,6 @@ class SettingsUpdateRequest(BaseModel):
     block_threats_enabled: Optional[bool] = None
     block_adult_enabled: Optional[bool] = None
     block_ads_trackers_enabled: Optional[bool] = None
-    safe_search_enabled: Optional[bool] = None
     youtube_restricted_enabled: Optional[bool] = None
     blackout_start: Optional[str] = None
     blackout_end: Optional[str] = None

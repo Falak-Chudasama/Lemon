@@ -97,6 +97,16 @@ class QuarantineManager:
             norm = policy_engine.normalize_domain(record.target_value)
             if norm:
                 self._active_domain_quarantines.add(norm)
+                try:
+                    from app.services.dns_server import dns_server
+                    dns_server.cache.invalidate(norm)
+                except Exception:
+                    pass
+                try:
+                    from app.services.dns_windows import windows_dns_enforcer
+                    await windows_dns_enforcer.flush_dns_cache()
+                except Exception:
+                    pass
         elif record.target_type == "APP":
             self._active_app_quarantines.add(record.target_value.lower())
 
