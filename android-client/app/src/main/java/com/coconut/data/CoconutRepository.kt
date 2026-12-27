@@ -27,6 +27,8 @@ class CoconutRepository(context: Context) {
     private val blocklistSourceDao = db.blocklistSourceDao()
     private val strictModeDao = db.strictModeConfigDao()
     private val categoryOverrideDao = db.appCategoryOverrideDao()
+    private val dnsServerDao = db.dnsServerDao()
+    private val focusStateDao = db.focusStateDao()
 
     val safePackageHelper = SafePackageHelper(appContext)
     val blocklistManager = BlocklistManager(appContext)
@@ -34,6 +36,8 @@ class CoconutRepository(context: Context) {
     val queueManager = DomainQueueManager(appContext)
     val scheduleManager = DnsScheduleManager(appContext)
     val appLockManager = AppLockManager(appContext)
+    val syncManager = com.coconut.sync.SyncManager.getInstance(appContext)
+    val focusModeManager = com.coconut.policy.FocusModeManager.getInstance(appContext)
 
     // --- 1. THE SNAP (ACCESSIBILITY FOREGROUND RESTRICTION) ---
 
@@ -84,11 +88,13 @@ class CoconutRepository(context: Context) {
         )
 
         snapDao.insert(entity)
+        syncManager.enqueueSnappedApp(entity)
         Result.success(Unit)
     }
 
     suspend fun removeSnap(packageName: String): Result<Unit> = withContext(Dispatchers.IO) {
         snapDao.deleteByPackageName(packageName)
+        syncManager.enqueueSnappedAppDelete(packageName)
         Result.success(Unit)
     }
 
@@ -145,6 +151,7 @@ class CoconutRepository(context: Context) {
         )
         // Primary key replacement guarantees mutual exclusivity against previous ALLOW
         domainRuleDao.insertOrUpdate(rule)
+        syncManager.enqueueDomainRule(rule)
         Result.success(domain)
     }
 
@@ -153,7 +160,9 @@ class CoconutRepository(context: Context) {
      * Enforces an exact 30-day (720 hours) waiting period while keeping the block active.
      */
     suspend fun queueRemoveBlocklistDomain(domain: String): Result<DomainChangeRequestEntity> {
-        return queueManager.queueRemoveBlock(domain)
+        return queueManager.queueRemoveBlock(domain).also { res ->
+            res.onSuccess { syncManager.enqueueDomainChangeRequest(it) }
+        }
     }
 
     /**
@@ -161,7 +170,9 @@ class CoconutRepository(context: Context) {
      * Enforces an exact 30-day (720 hours) waiting period while keeping the domain unallowed.
      */
     suspend fun queueAddAllowlistDomain(rawDomain: String): Result<DomainChangeRequestEntity> {
-        return queueManager.queueAddAllow(rawDomain)
+        return queueManager.queueAddAllow(rawDomain).also { res ->
+            res.onSuccess { syncManager.enqueueDomainChangeRequest(it) }
+        }
     }
 
     /**
@@ -170,13 +181,24 @@ class CoconutRepository(context: Context) {
     suspend fun removeAllowlistDomain(domain: String) = withContext(Dispatchers.IO) {
         val normalized = DomainPolicyEngine.normalizeDomain(domain) ?: domain
         domainRuleDao.deleteByDomain(normalized)
+        syncManager.enqueueDomainRuleDelete(normalized)
     }
 
     /**
      * Cancels any pending domain change request without weakening protection.
      */
-    suspend fun cancelDomainChangeRequest(requestId: Long): Boolean {
-        return queueManager.cancelRequest(requestId)
+    suspend fun cancelDomainChangeRequest(requestId: Long): Boolean = withContext(Dispatchers.IO) {
+        val req = db.domainChangeRequestDao().getAllOnce().firstOrNull { it.id == requestId }
+        val ok = queueManager.cancelRequest(requestId)
+        if (ok && req != null) {
+            syncManager.enqueueDomainChangeRequest(
+                req.copy(
+                    status = DomainChangeStatus.CANCELLED,
+                    lastEvaluatedAtEpochMillis = System.currentTimeMillis()
+                )
+            )
+        }
+        ok
     }
 
     suspend fun addBulkDomains(rawText: String, ruleType: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
@@ -205,20 +227,54 @@ class CoconutRepository(context: Context) {
 
         if (toInsert.isNotEmpty()) {
             domainRuleDao.insertAll(toInsert)
+            toInsert.forEach { syncManager.enqueueDomainRule(it) }
         }
         Pair(toInsert.size, invalidCount)
     }
 
     suspend fun deleteDomainRule(domain: String) = withContext(Dispatchers.IO) {
         domainRuleDao.deleteByDomain(domain)
+        syncManager.enqueueDomainRuleDelete(domain)
     }
 
     suspend fun clearRules(ruleType: String) = withContext(Dispatchers.IO) {
+        val existing = domainRuleDao.getAllOnce().filter { it.ruleType == ruleType }
         domainRuleDao.clearByType(ruleType)
+        existing.forEach { syncManager.enqueueDomainRuleDelete(it.domain) }
     }
 
     suspend fun toggleDomainRule(rule: DomainRuleEntity) = withContext(Dispatchers.IO) {
-        domainRuleDao.update(rule.copy(isEnabled = !rule.isEnabled, updatedAt = System.currentTimeMillis()))
+        val updated = rule.copy(isEnabled = !rule.isEnabled, updatedAt = System.currentTimeMillis())
+        domainRuleDao.update(updated)
+        syncManager.enqueueDomainRule(updated)
+    }
+
+    // --- 2b. MULTI-DNS SERVERS & FOCUS MODE ---
+
+    fun observeDnsServers(): Flow<List<DnsServerEntity>> = dnsServerDao.observeAll()
+    fun observeFocusState(): Flow<FocusStateEntity?> = focusStateDao.observe()
+
+    suspend fun upsertDnsServer(server: DnsServerEntity) = withContext(Dispatchers.IO) {
+        val updated = server.copy(updatedAt = System.currentTimeMillis())
+        dnsServerDao.upsert(updated)
+        syncManager.enqueueDnsServer(updated)
+    }
+
+    suspend fun toggleDnsServer(server: DnsServerEntity) = withContext(Dispatchers.IO) {
+        val updated = server.copy(isEnabled = !server.isEnabled, updatedAt = System.currentTimeMillis())
+        dnsServerDao.update(updated)
+        syncManager.enqueueDnsServer(updated)
+    }
+
+    suspend fun updateDnsServerScheduleMode(server: DnsServerEntity, mode: String) = withContext(Dispatchers.IO) {
+        val updated = server.copy(scheduleMode = mode, updatedAt = System.currentTimeMillis())
+        dnsServerDao.update(updated)
+        syncManager.enqueueDnsServer(updated)
+    }
+
+    suspend fun deleteDnsServer(id: String) = withContext(Dispatchers.IO) {
+        dnsServerDao.deleteById(id)
+        syncManager.enqueueDnsServerDelete(id)
     }
 
     suspend fun updateDnsConfiguration(
@@ -229,15 +285,15 @@ class CoconutRepository(context: Context) {
         wifiOnly: Boolean? = null
     ) = withContext(Dispatchers.IO) {
         val current = dnsConfigDao.getConfiguration() ?: DnsConfigurationEntity()
-        dnsConfigDao.insertOrUpdate(
-            current.copy(
-                blockThreats = blockThreats ?: current.blockThreats,
-                blockAdultContent = blockAdultContent ?: current.blockAdultContent,
-                blockAdsTrackers = blockAdsTrackers ?: current.blockAdsTrackers,
-                autoUpdate = autoUpdate ?: current.autoUpdate,
-                wifiOnly = wifiOnly ?: current.wifiOnly
-            )
+        val updated = current.copy(
+            blockThreats = blockThreats ?: current.blockThreats,
+            blockAdultContent = blockAdultContent ?: current.blockAdultContent,
+            blockAdsTrackers = blockAdsTrackers ?: current.blockAdsTrackers,
+            autoUpdate = autoUpdate ?: current.autoUpdate,
+            wifiOnly = wifiOnly ?: current.wifiOnly
         )
+        dnsConfigDao.insertOrUpdate(updated)
+        syncManager.enqueueDnsConfig(updated)
     }
 
     suspend fun updateUpstreamConfiguration(
@@ -247,6 +303,7 @@ class CoconutRepository(context: Context) {
         protocol: String
     ) = withContext(Dispatchers.IO) {
         dnsConfigDao.updateUpstreamConfig(primary, secondary, custom, protocol)
+        dnsConfigDao.getConfiguration()?.let { syncManager.enqueueDnsConfig(it) }
     }
 
     suspend fun setDnsServiceEnabled(enabled: Boolean) {

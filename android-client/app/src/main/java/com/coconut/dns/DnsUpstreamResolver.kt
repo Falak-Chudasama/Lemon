@@ -5,6 +5,9 @@ import android.net.DnsResolver
 import android.net.Network
 import android.os.CancellationSignal
 import com.coconut.data.DnsConfigurationEntity
+import com.coconut.data.DnsProtocol
+import com.coconut.data.DnsServerEntity
+import com.coconut.data.DnsServerRole
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -15,7 +18,13 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLPeerUnverifiedException
@@ -114,9 +123,247 @@ object DnsUpstreamPresets {
     }
 }
 
+data class DnsServerTelemetry(
+    val latencyMs: Long = -1L,
+    val lastError: String? = null,
+    val lastCheckedAt: Long = 0L,
+    val blockedCount: Long = 0L
+)
+
 class DnsUpstreamResolver(
     private val executor: Executor
 ) {
+    private val fanoutExecutor = Executors.newFixedThreadPool(16)
+
+    /**
+     * Parallel Multi-DNS Fan-Out Engine with Block-Wins Consensus.
+     * Queries ALL active FILTER servers concurrently:
+     * - The instant ANY active FILTER server returns a block response (NXDOMAIN, REFUSED,
+     *   0.0.0.0, 127.0.0.1, ::, ::1), Lemon returns synthetic NXDOMAIN immediately.
+     * - Otherwise returns the fastest valid ALLOW response once remaining servers complete
+     *   or the short consensus deadline expires.
+     * - If all FILTER servers fail/timeout (or none active), tries FALLBACK servers,
+     *   then Android's native system resolver on the physical network.
+     */
+    fun resolveConsensus(
+        query: ParsedDnsQuery,
+        activeServers: List<DnsServerEntity>,
+        legacyConfig: DnsConfigurationEntity?,
+        physicalNetwork: Network?,
+        connectivityManager: ConnectivityManager,
+        onSuccess: (ByteArray) -> Unit,
+        onError: (Exception) -> Unit,
+        onTelemetry: (serverId: String, latencyMs: Long, blocked: Boolean, error: String?) -> Unit = { _, _, _, _ -> }
+    ) {
+        val network = physicalNetwork ?: connectivityManager.activeNetwork
+        if (network == null) {
+            onError(IllegalStateException("No physical network available for DNS upstream"))
+            return
+        }
+
+        val enabled = activeServers.filter { it.isEnabled }
+        if (enabled.isEmpty()) {
+            // Fall back to legacy single-upstream resolver if user disabled all servers
+            resolve(query, legacyConfig, network, connectivityManager, onSuccess, onError)
+            return
+        }
+
+        val filterServers = enabled.filter { it.role != DnsServerRole.FALLBACK }
+        val fallbackServers = enabled.filter { it.role == DnsServerRole.FALLBACK }
+
+        executor.execute {
+            if (filterServers.isNotEmpty()) {
+                val answered = AtomicBoolean(false)
+                val firstAllow = AtomicReference<ByteArray?>(null)
+                val remaining = AtomicInteger(filterServers.size)
+                val latch = CountDownLatch(1)
+
+                for (server in filterServers) {
+                    fanoutExecutor.execute {
+                        val started = System.currentTimeMillis()
+                        try {
+                            val resp = resolveSingleServer(query.rawDnsPayload, server, network, timeoutMs = 2200)
+                            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                            val isBlocked = isBlockedDnsResponse(resp)
+                            onTelemetry(server.id, latency, isBlocked, null)
+                            if (isBlocked) {
+                                if (answered.compareAndSet(false, true)) {
+                                    onSuccess(DnsPacketParser.buildNxDomainResponse(query))
+                                    latch.countDown()
+                                }
+                            } else {
+                                firstAllow.compareAndSet(null, resp)
+                            }
+                        } catch (e: Exception) {
+                            onTelemetry(server.id, -1L, false, e.message ?: "timeout")
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) {
+                                latch.countDown()
+                            }
+                        }
+                    }
+                }
+
+                // Wait for either an immediate block decision OR all filter servers finishing (max 2.3s)
+                latch.await(2300, TimeUnit.MILLISECONDS)
+
+                if (answered.get()) return@execute
+
+                val allowResp = firstAllow.get()
+                if (allowResp != null && answered.compareAndSet(false, true)) {
+                    onSuccess(allowResp)
+                    return@execute
+                }
+            }
+
+            // All FILTER servers failed/timed out (or only FALLBACK servers exist): race FALLBACK servers
+            if (fallbackServers.isNotEmpty()) {
+                val answered = AtomicBoolean(false)
+                val latch = CountDownLatch(1)
+                val remaining = AtomicInteger(fallbackServers.size)
+                for (server in fallbackServers) {
+                    fanoutExecutor.execute {
+                        val started = System.currentTimeMillis()
+                        try {
+                            val resp = resolveSingleServer(query.rawDnsPayload, server, network, timeoutMs = 2500)
+                            val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                            val isBlocked = isBlockedDnsResponse(resp)
+                            onTelemetry(server.id, latency, isBlocked, null)
+                            if (answered.compareAndSet(false, true)) {
+                                val finalBytes = if (isBlocked) DnsPacketParser.buildNxDomainResponse(query) else resp
+                                onSuccess(finalBytes)
+                                latch.countDown()
+                            }
+                        } catch (e: Exception) {
+                            onTelemetry(server.id, -1L, false, e.message ?: "timeout")
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) latch.countDown()
+                        }
+                    }
+                }
+                latch.await(2600, TimeUnit.MILLISECONDS)
+                if (answered.get()) return@execute
+            }
+
+            // Final safety net: native Android system resolver on physical network
+            queryViaSystemResolver(query, network, onSuccess, onError)
+        }
+    }
+
+    private fun resolveSingleServer(
+        dnsPayload: ByteArray,
+        server: DnsServerEntity,
+        network: Network,
+        timeoutMs: Int
+    ): ByteArray {
+        val rawEndpoint = server.endpoint.trim()
+        val ip = server.primaryIp.trim()
+        return when (server.protocol.uppercase()) {
+            DnsProtocol.DOH -> {
+                val url = if (rawEndpoint.startsWith("http")) rawEndpoint else "https://$rawEndpoint/dns-query"
+                try {
+                    resolveViaDoH(dnsPayload, url, ip.ifBlank { null }, network, timeoutMs)
+                } catch (e: Exception) {
+                    if (server.secondaryIp.isNotBlank()) {
+                        forwardUdpDnsDirect(dnsPayload, server.secondaryIp.trim(), 53, network, timeoutMs)
+                    } else throw e
+                }
+            }
+            DnsProtocol.DOT -> {
+                val hostname = rawEndpoint.removePrefix("tls://").substringBefore(":").substringBefore("/")
+                val targetIp = ip.ifBlank { hostname }
+                try {
+                    resolveViaDoT(dnsPayload, targetIp, hostname, server.port.takeIf { it > 0 } ?: 853, network, timeoutMs)
+                } catch (e: Exception) {
+                    if (server.secondaryIp.isNotBlank()) {
+                        resolveViaDoT(dnsPayload, server.secondaryIp.trim(), hostname, server.port.takeIf { it > 0 } ?: 853, network, timeoutMs)
+                    } else throw e
+                }
+            }
+            else -> {
+                val targetIp = ip.ifBlank { rawEndpoint }
+                val port = server.port.takeIf { it > 0 } ?: 53
+                try {
+                    forwardUdpDnsDirect(dnsPayload, targetIp, port, network, timeoutMs)
+                } catch (e: Exception) {
+                    if (server.secondaryIp.isNotBlank()) {
+                        forwardUdpDnsDirect(dnsPayload, server.secondaryIp.trim(), port, network, timeoutMs)
+                    } else throw e
+                }
+            }
+        }
+    }
+
+    /**
+     * Detects RFC 1035 / sinkhole block responses from any upstream DNS resolver:
+     * - RCODE == 3 (NXDOMAIN)
+     * - RCODE == 5 (REFUSED)
+     * - A record equal to 0.0.0.0 or 127.0.0.1 (common AdGuard/Pi-hole/CleanBrowsing sinkhole)
+     * - AAAA record equal to :: or ::1
+     */
+    fun isBlockedDnsResponse(packet: ByteArray): Boolean {
+        if (packet.size < 12) return false
+        val flagsLo = packet[3].toInt() and 0xFF
+        val rcode = flagsLo and 0x0F
+        if (rcode == 3 || rcode == 5) return true
+
+        val qdCount = ((packet[4].toInt() and 0xFF) shl 8) or (packet[5].toInt() and 0xFF)
+        val anCount = ((packet[6].toInt() and 0xFF) shl 8) or (packet[7].toInt() and 0xFF)
+        if (anCount <= 0) return false
+
+        var offset = 12
+        // Skip questions
+        for (i in 0 until qdCount) {
+            offset = skipDnsName(packet, offset)
+            if (offset < 0 || offset + 4 > packet.size) return false
+            offset += 4
+        }
+        // Inspect answers for sinkhole IPs
+        for (i in 0 until anCount) {
+            offset = skipDnsName(packet, offset)
+            if (offset < 0 || offset + 10 > packet.size) return false
+            val rtype = ((packet[offset].toInt() and 0xFF) shl 8) or (packet[offset + 1].toInt() and 0xFF)
+            val rdlen = ((packet[offset + 8].toInt() and 0xFF) shl 8) or (packet[offset + 9].toInt() and 0xFF)
+            offset += 10
+            if (offset + rdlen > packet.size) return false
+            if (rtype == 1 && rdlen == 4) { // A
+                val b0 = packet[offset].toInt() and 0xFF
+                val b1 = packet[offset + 1].toInt() and 0xFF
+                val b2 = packet[offset + 2].toInt() and 0xFF
+                val b3 = packet[offset + 3].toInt() and 0xFF
+                if ((b0 == 0 && b1 == 0 && b2 == 0 && b3 == 0) ||
+                    (b0 == 127 && b1 == 0 && b2 == 0 && b3 == 1)
+                ) {
+                    return true
+                }
+            } else if (rtype == 28 && rdlen == 16) { // AAAA
+                var allZero = true
+                for (j in 0 until 15) {
+                    if (packet[offset + j].toInt() != 0) {
+                        allZero = false
+                        break
+                    }
+                }
+                val last = packet[offset + 15].toInt() and 0xFF
+                if (allZero && (last == 0 || last == 1)) {
+                    return true
+                }
+            }
+            offset += rdlen
+        }
+        return false
+    }
+
+    private fun skipDnsName(packet: ByteArray, start: Int): Int {
+        var idx = start
+        while (idx < packet.size) {
+            val len = packet[idx].toInt() and 0xFF
+            if (len == 0) return idx + 1
+            if ((len and 0xC0) == 0xC0) return idx + 2
+            idx += 1 + len
+        }
+        return -1
+    }
 
     /**
      * Resolves DNS query upstream using the configured provider policy.

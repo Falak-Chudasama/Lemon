@@ -1,13 +1,12 @@
 package com.coconut.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
-import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,483 +14,307 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.coconut.BuildConfig
-import com.coconut.R
 import com.coconut.ui.AppThemeMode
-import com.coconut.ui.LemonTheme
 import com.coconut.ui.MainViewModel
 import com.coconut.ui.ThemePreferences
-import com.coconut.ui.components.LemonBadge
-import com.coconut.ui.components.LemonBadgeStyle
-import com.coconut.ui.components.LemonCard
-import com.coconut.ui.components.LemonGroupedContainer
-import com.coconut.ui.components.LemonGroupedRow
-import com.coconut.ui.components.LemonSectionEyebrow
-import com.coconut.ui.components.LemonSegmentItem
-import com.coconut.ui.components.LemonSegmentedControl
-import com.coconut.ui.components.LemonSwitch
-import kotlinx.coroutines.launch
+import com.coconut.ui.components.LemonParitySegmentedPills
+import com.coconut.ui.components.MonoTag
+import com.coconut.ui.components.ReliabilityRow
+import com.coconut.ui.components.TelemetryWell
+import com.coconut.ui.theme.AzeretMono
+import com.coconut.ui.theme.CherryHostGrotesk
+import com.coconut.ui.theme.LemonPageTitleStyle
+import com.coconut.ui.theme.LemonParityShapes
+import com.coconut.ui.theme.LocalLemonPalette
+import com.coconut.ui.theme.lemonCard
+import kotlinx.coroutines.delay
 
-/**
- * Pristine Redesigned Settings Screen conforming to the Fruits Family Quiet Utility Design System.
- * - Grouped container sections for Security, Appearance, Networking, and Data
- * - Tactile switches and chevron drill-down navigation
- * - Responsive 3-mode theme switcher (System, Light, Dark)
- * - Centered ecosystem branding card
- * - Safe bottom padding (120dp) preventing bottom dock clipping
- */
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
     val state by viewModel.state.collectAsState()
+    val p = LocalLemonPalette.current
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val themeMode by ThemePreferences.themeModeFlow.collectAsState()
 
-    val currentThemeMode by ThemePreferences.themeModeFlow.collectAsState()
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
 
-    var showImportDialog by remember { mutableStateOf(false) }
-    var importText by remember { mutableStateOf("") }
+    val pm = context.getSystemService(PowerManager::class.java)
+    val batteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+    } else true
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 160.dp),
+            .background(p.bg),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Status bar top spacing
-        item(key = "status_bar_spacing") {
-            Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars))
+        item {
+            Column {
+                Text("Settings", style = LemonPageTitleStyle.copy(color = p.textPrimary))
+                Text(
+                    text = "TAILSCALE SYNC · NODE POLICY",
+                    fontFamily = AzeretMono,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.5.sp,
+                    color = p.textMuted
+                )
+            }
         }
 
-        // 1. Page Header (Fruit Family PageShell pattern with Unbounded display title)
-        item(key = "settings_header") {
-            Column(modifier = Modifier.fillMaxWidth()) {
+        // Tailscale MongoDB Sync Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lemonCard(p)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = LemonTheme.shapes.iconSquircle,
-                        color = LemonTheme.colors.cardBackground,
-                        border = BorderStroke(1.dp, LemonTheme.colors.cardBorder),
-                        modifier = Modifier.size(40.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = null,
-                                tint = LemonTheme.colors.brandAmber,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (state.syncConnected) p.positive else p.textMuted.copy(alpha = 0.45f))
+                        )
+                        Text(
+                            text = "Tailscale Sync",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.textPrimary
+                        )
                     }
-
-                    Text(
-                        text = "Settings",
-                        style = LemonTheme.typography.displayLarge.copy(
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = LemonTheme.colors.textPrimary
+                    MonoTag(
+                        text = if (state.syncConnected) "ONLINE" else "OFFLINE",
+                        color = if (state.syncConnected) p.positive else p.textMuted,
+                        background = if (state.syncConnected) p.positiveSoft else p.inputBg
                     )
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = "Preferences, on-device security, and rules management.",
-                    style = LemonTheme.typography.bodyMedium.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    ),
-                    color = LemonTheme.colors.textSecondary
-                )
-            }
-        }
-
-        // 2. Security Section
-        item(key = "security_eyebrow") {
-            LemonSectionEyebrow(title = "SECURITY")
-        }
-        item(key = "security_card") {
-            LemonGroupedContainer {
-                LemonGroupedRow(
-                    title = "App Lock",
-                    subtitle = "Require biometric or PIN when opening Lemon",
-                    showDivider = true,
-                    trailingContent = {
-                        LemonSwitch(
-                            checked = state.isAppLockEnabled,
-                            onCheckedChange = viewModel::toggleAppLockEnabled
-                        )
-                    }
-                )
-
-                LemonGroupedRow(
-                    title = "Lock Lemon",
-                    subtitle = "Instantly return to the secure lock screen",
-                    showDivider = true,
-                    onClick = viewModel::lockLemon,
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = "Lock",
-                            tint = LemonTheme.colors.textTertiary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                )
-
-                LemonGroupedRow(
-                    title = "Accessibility Service",
-                    subtitle = "Required for instant app launch interception",
-                    showDivider = false,
-                    onClick = {
-                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                        context.startActivity(intent)
-                    },
-                    trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            LemonBadge(
-                                text = if (state.isAccessibilityGranted) "Active" else "Inactive",
-                                style = if (state.isAccessibilityGranted) LemonBadgeStyle.SUCCESS else LemonBadgeStyle.DANGER,
-                                showDot = true
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = "Accessibility",
-                                tint = LemonTheme.colors.textTertiary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                )
-            }
-        }
-
-        // 3. Appearance Section
-        item(key = "appearance_eyebrow") {
-            LemonSectionEyebrow(title = "APPEARANCE")
-        }
-        item(key = "appearance_card") {
-            LemonGroupedContainer {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.inputBg)
+                        .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = "Theme Appearance",
-                        style = LemonTheme.typography.titleSmall.copy(
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = LemonTheme.colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Switch between light paper canvas and obsidian warm-black",
-                        style = LemonTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                        color = LemonTheme.colors.textSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    val themeSegments = listOf(
-                        LemonSegmentItem(id = AppThemeMode.SYSTEM.name, title = "System"),
-                        LemonSegmentItem(id = AppThemeMode.LIGHT.name, title = "Light"),
-                        LemonSegmentItem(id = AppThemeMode.DARK.name, title = "Dark")
-                    )
-
-                    LemonSegmentedControl(
-                        items = themeSegments,
-                        selectedId = currentThemeMode.name,
-                        onItemSelected = { selectedName ->
-                            val selectedMode = AppThemeMode.valueOf(selectedName)
-                            viewModel.themePreferences.setThemeMode(selectedMode)
-                        }
+                        text = state.serverUrl,
+                        fontFamily = AzeretMono,
+                        fontSize = 11.5.sp,
+                        color = p.textPrimary
                     )
                 }
-            }
-        }
 
-        // 4. Networking Section
-        item(key = "networking_eyebrow") {
-            LemonSectionEyebrow(title = "NETWORKING")
-        }
-        item(key = "networking_card") {
-            LemonGroupedContainer {
-                LemonGroupedRow(
-                    title = "Wi-Fi Only Updates",
-                    subtitle = "Prevent feed and blocklist updates over cellular data",
-                    showDivider = false,
-                    trailingContent = {
-                        LemonSwitch(
-                            checked = state.dnsConfig?.wifiOnly ?: true,
-                            onCheckedChange = { viewModel.updateDnsConfiguration(wifiOnly = it) }
-                        )
-                    }
-                )
-            }
-        }
-
-        // 5. Data & Rules Backup Section
-        item(key = "data_eyebrow") {
-            LemonSectionEyebrow(title = "DATA & RULES")
-        }
-        item(key = "data_card") {
-            LemonGroupedContainer {
-                LemonGroupedRow(
-                    title = "Export Rules",
-                    subtitle = "Copy all custom domain rules to clipboard",
-                    showDivider = true,
-                    onClick = {
-                        scope.launch {
-                            val text = viewModel.exportRules()
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("Lemon Rules", text))
-                            Toast.makeText(context, "Rules copied to clipboard", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = "Export",
-                            tint = LemonTheme.colors.textTertiary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                )
-
-                LemonGroupedRow(
-                    title = "Import Rules",
-                    subtitle = "Restore domain rules from clipboard text backup",
-                    showDivider = false,
-                    onClick = { showImportDialog = true },
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.Upload,
-                            contentDescription = "Import",
-                            tint = LemonTheme.colors.textTertiary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                )
-            }
-        }
-
-        // 6. Application Details & Fruit Family Ecosystem Card
-        item(key = "app_details_section") {
-            LemonCard(
-                backgroundColor = LemonTheme.colors.cardBackground,
-                contentPadding = PaddingValues(24.dp)
-            ) {
-                Column(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
-                        shape = LemonTheme.shapes.cardLarge,
-                        color = LemonTheme.colors.cardSecondaryBackground,
-                        border = BorderStroke(1.dp, LemonTheme.colors.cardBorder),
-                        modifier = Modifier.size(56.dp)
+                    TelemetryWell("QUEUED", state.pendingSyncCount.toString(), p.accentText, Modifier.weight(1f))
+                    TelemetryWell("STORE", "MONGO", p.positive, Modifier.weight(1f))
+                    TelemetryWell("MODE", "PASSIVE", p.info, Modifier.weight(1f))
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(LemonParityShapes.pill)
+                            .background(if (copied) p.positiveSoft else p.iconButtonBg)
+                            .clickable {
+                                clipboard.setText(AnnotatedString(state.serverUrl))
+                                copied = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_lemon_mark),
-                                contentDescription = "Lemon Mark",
-                                modifier = Modifier.size(36.dp)
+                        Icon(if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy, null, tint = if (copied) p.positive else p.textSecondary, modifier = Modifier.size(14.dp))
+                        Text(if (copied) "Copied" else "Copy", fontFamily = CherryHostGrotesk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (copied) p.positive else p.textPrimary)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(LemonParityShapes.pill)
+                            .background(p.iconButtonBg)
+                            .clickable(enabled = !state.isSyncing) { viewModel.pushFullBackup() }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, null, tint = p.textSecondary, modifier = Modifier.size(14.dp))
+                        Text("Backup", fontFamily = CherryHostGrotesk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier
+                            .clip(LemonParityShapes.pill)
+                            .background(p.accent)
+                            .clickable(enabled = !state.isSyncing) { viewModel.syncNow() }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.Sync, null, tint = p.onAccent, modifier = Modifier.size(14.dp))
+                        Text(if (state.isSyncing) "Syncing" else "Sync", fontFamily = CherryHostGrotesk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.onAccent)
+                    }
+                }
+
+                Text(
+                    text = "${state.lastSyncStatus} · node:${viewModel.syncManager.prefs.clientId}",
+                    fontFamily = AzeretMono,
+                    fontSize = 10.sp,
+                    color = p.textMuted
+                )
+            }
+        }
+
+        // Security Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lemonCard(p)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("SECURITY & THEME", fontFamily = AzeretMono, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = p.textMuted)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Biometric App Lock", fontFamily = CherryHostGrotesk, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                        Text("Lock Lemon when switching apps", fontFamily = CherryHostGrotesk, fontSize = 12.sp, color = p.textMuted)
+                    }
+                    Switch(
+                        checked = state.isAppLockEnabled,
+                        onCheckedChange = { viewModel.toggleAppLockEnabled(it) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = p.accent, checkedThumbColor = p.onAccent)
+                    )
+                }
+                HorizontalDivider(thickness = 1.dp, color = p.border)
+                LemonParitySegmentedPills(
+                    options = listOf("System", "Light", "Dark"),
+                    selected = when (themeMode) {
+                        AppThemeMode.LIGHT -> "Light"
+                        AppThemeMode.DARK -> "Dark"
+                        AppThemeMode.SYSTEM -> "System"
+                    },
+                    onSelect = { opt ->
+                        viewModel.themePreferences.setThemeMode(
+                            when (opt) {
+                                "Light" -> AppThemeMode.LIGHT
+                                "Dark" -> AppThemeMode.DARK
+                                else -> AppThemeMode.SYSTEM
+                            }
+                        )
+                    }
+                )
+            }
+        }
+
+        // Reliability Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lemonCard(p)
+            ) {
+                Text(
+                    text = "SYSTEM RELIABILITY",
+                    fontFamily = AzeretMono,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.textMuted,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp)
+                )
+                ReliabilityRow("Accessibility Snap Hook", state.isAccessibilityGranted) {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = p.border)
+                ReliabilityRow("Local DNS VPN Consent", state.isVpnPrepared) {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = p.border)
+                ReliabilityRow("Exact Schedule Alarms", state.isExactAlarmPermitted) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Lemon",
-                        style = LemonTheme.typography.displaySmall.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = LemonTheme.colors.textPrimary
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Text(
-                        text = "Version ${BuildConfig.VERSION_NAME} • Fruits Family",
-                        style = LemonTheme.typography.bodySmall.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = LemonTheme.colors.textSecondary,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "100% On-Device • Zero Telemetry • Open Privacy",
-                        style = LemonTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        ),
-                        color = LemonTheme.colors.brandAmber,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Text(
-                        text = "Standard uninstallable application. Lemon never uses Device Owner or Device Administrator to restrict device management.",
-                        style = LemonTheme.typography.bodySmall.copy(
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
-                        ),
-                        color = LemonTheme.colors.textTertiary,
-                        textAlign = TextAlign.Center
-                    )
                 }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = p.border)
+                ReliabilityRow("Battery Unrestricted", batteryUnrestricted) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
         }
-    }
-
-    // Import Rules Dialog
-    if (showImportDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                showImportDialog = false
-                importText = ""
-            },
-            shape = LemonTheme.shapes.dialog,
-            containerColor = LemonTheme.colors.cardBackground,
-            title = {
-                Text(
-                    text = "Import Domain Rules",
-                    style = LemonTheme.typography.titleLarge.copy(
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = LemonTheme.colors.textPrimary
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Paste plain-text rules with format:\nBLOCK: example.com\nALLOW: domain.org",
-                        style = LemonTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        ),
-                        color = LemonTheme.colors.textSecondary
-                    )
-                    OutlinedTextField(
-                        value = importText,
-                        onValueChange = { importText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 8,
-                        shape = LemonTheme.shapes.card,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = LemonTheme.colors.brandAmber,
-                            unfocusedBorderColor = LemonTheme.colors.cardBorder,
-                            focusedContainerColor = LemonTheme.colors.cardSecondaryBackground,
-                            unfocusedContainerColor = LemonTheme.colors.cardSecondaryBackground,
-                            focusedTextColor = LemonTheme.colors.textPrimary,
-                            unfocusedTextColor = LemonTheme.colors.textPrimary
-                        )
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        scope.launch {
-                            val (imported, invalid) = viewModel.importRules(importText)
-                            Toast.makeText(context, "Imported $imported rules ($invalid skipped)", Toast.LENGTH_SHORT).show()
-                            showImportDialog = false
-                            importText = ""
-                        }
-                    },
-                    shape = LemonTheme.shapes.button,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = LemonTheme.colors.primaryAccent,
-                        contentColor = LemonTheme.colors.onPrimaryAccent
-                    ),
-                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = "Import",
-                        style = LemonTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold
-                        )
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showImportDialog = false
-                        importText = ""
-                    },
-                    shape = LemonTheme.shapes.button
-                ) {
-                    Text(
-                        text = "Cancel",
-                        style = LemonTheme.typography.labelMedium,
-                        color = LemonTheme.colors.textSecondary
-                    )
-                }
-            }
-        )
     }
 }

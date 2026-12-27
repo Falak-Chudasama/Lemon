@@ -7,6 +7,7 @@ import com.coconut.data.DnsConfigurationEntity
 import com.coconut.data.SecurityAuditEventEntity
 import com.coconut.dns.CoconutVpnService
 import com.coconut.dns.DnsScheduleManager
+import com.coconut.sync.SyncManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,13 @@ enum class VpnRuntimeState {
     REVOKED,
     RECOVERING,
     FAILED
+}
+
+enum class ActiveDnsProfileMode {
+    FREE_TIME,
+    FOCUS,
+    NIGHT,
+    QUARANTINE
 }
 
 data class PolicyDecision(
@@ -59,6 +67,9 @@ class LemonPolicyCoordinator(private val context: Context) {
     private val _manualDnsConfirmed = MutableStateFlow(true)
     val manualDnsConfirmed: StateFlow<Boolean> = _manualDnsConfirmed.asStateFlow()
 
+    private val _activeProfileMode = MutableStateFlow(ActiveDnsProfileMode.FREE_TIME)
+    val activeProfileMode: StateFlow<ActiveDnsProfileMode> = _activeProfileMode.asStateFlow()
+
     private val _lastVerifiedEpochMillis = MutableStateFlow(0L)
     val lastVerifiedEpochMillis: StateFlow<Long> = _lastVerifiedEpochMillis.asStateFlow()
 
@@ -75,20 +86,19 @@ class LemonPolicyCoordinator(private val context: Context) {
             }
         }
 
-        /**
-         * Pure policy evaluation function for testability and deterministic decision making.
-         */
         fun evaluatePolicy(
             manualDnsEnabled: Boolean,
             nightScheduleActive: Boolean,
-            quarantineActive: Boolean
+            quarantineActive: Boolean,
+            focusActive: Boolean = false
         ): PolicyDecision {
-            val mandatory = nightScheduleActive || quarantineActive
+            val mandatory = nightScheduleActive || quarantineActive || focusActive
             val desired = manualDnsEnabled || mandatory
             val canDisable = !mandatory
             val reasons = mutableListOf<String>()
             if (manualDnsEnabled) reasons.add("MANUAL")
             if (nightScheduleActive) reasons.add("NIGHT_SCHEDULE")
+            if (focusActive) reasons.add("FOCUS")
             if (quarantineActive) reasons.add("QUARANTINE")
             return PolicyDecision(
                 effectiveDnsDesired = desired,
@@ -100,7 +110,6 @@ class LemonPolicyCoordinator(private val context: Context) {
     }
 
     init {
-        // Observe database configuration to keep manual preference reactive
         scope.launch {
             configDao.getConfigurationFlow().collect { config ->
                 if (config != null) {
@@ -111,29 +120,18 @@ class LemonPolicyCoordinator(private val context: Context) {
         }
     }
 
-    /**
-     * Resolves the one-time daytime DNS confirmation prompted after upgrading from legacy Coconut v2.0.0.
-     */
     suspend fun confirmManualDnsPreference(keepAlwaysOn: Boolean) = withContext(Dispatchers.IO) {
         configDao.confirmManualDnsPreference(keepAlwaysOn)
         _manualDnsPreference.value = keepAlwaysOn
         _manualDnsConfirmed.value = true
+        configDao.getConfiguration()?.let { SyncManager.getInstance(appContext).enqueueDnsConfig(it) }
         reconcile("manual_preference_confirmed")
     }
 
-    /**
-     * Determines whether the nightly schedule is currently in effect.
-     */
-    fun isNightScheduleActive(): Boolean {
-        return scheduleManager.isInsideScheduleWindow(23, 0, 6, 0)
+    suspend fun isNightScheduleActive(): Boolean {
+        return scheduleManager.isConfiguredWindowActive()
     }
 
-    /**
-     * The single authoritative DNS policy reconciliation function.
-     * Evaluates:
-     * effectiveDnsEnabled = manualDnsEnabled || nightScheduleActive || quarantineActive
-     * Idempotent and thread-safe.
-     */
     suspend fun reconcile(reason: String): VpnRuntimeState = withContext(Dispatchers.IO) {
         reconcileMutex.withLock {
             val config = configDao.getConfiguration() ?: DnsConfigurationEntity().also {
@@ -144,18 +142,28 @@ class LemonPolicyCoordinator(private val context: Context) {
 
             val nightActive = isNightScheduleActive()
             val quarantineActive = QuarantineManager.getInstance(appContext).isQuarantineActive.value
+            val focusActive = FocusModeManager.getInstance(appContext).isFocusActive.value
 
-            val decision = evaluatePolicy(manualEnabled, nightActive, quarantineActive)
+            _activeProfileMode.value = when {
+                quarantineActive -> ActiveDnsProfileMode.QUARANTINE
+                focusActive -> ActiveDnsProfileMode.FOCUS
+                nightActive -> ActiveDnsProfileMode.NIGHT
+                else -> ActiveDnsProfileMode.FREE_TIME
+            }
+
+            val decision = evaluatePolicy(manualEnabled, nightActive, quarantineActive, focusActive)
             val desired = decision.effectiveDnsDesired
             _effectiveDnsDesired.value = desired
 
             if (desired) {
-                // Must be ON
                 val prepareIntent = VpnService.prepare(appContext)
                 if (prepareIntent != null) {
-                    // Consent not granted or revoked
+                    val wasRevoked = _vpnRuntimeState.value == VpnRuntimeState.REVOKED
                     _vpnRuntimeState.value = VpnRuntimeState.REVOKED
-                    LemonNotificationManager.notifyVpnRevoked(appContext)
+                    // Avoid spamming revoke notifications on every Tailscale sync tick
+                    if (!wasRevoked && reason != "sync_snapshot") {
+                        LemonNotificationManager.notifyVpnRevoked(appContext)
+                    }
                     return@withLock VpnRuntimeState.REVOKED
                 }
 
@@ -167,7 +175,6 @@ class LemonPolicyCoordinator(private val context: Context) {
                     CoconutVpnService.start(appContext)
                 }
             } else {
-                // Must be OFF
                 if (_vpnRuntimeState.value != VpnRuntimeState.DISABLED) {
                     CoconutVpnService.stop(appContext)
                     _vpnRuntimeState.value = VpnRuntimeState.DISABLED
@@ -179,27 +186,22 @@ class LemonPolicyCoordinator(private val context: Context) {
         }
     }
 
-    /**
-     * Called exclusively by user toggle to set the manual DNS preference.
-     * Never called by service lifecycle events.
-     */
     suspend fun setManualDnsPreference(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
         val nightActive = isNightScheduleActive()
         val quarantineActive = QuarantineManager.getInstance(appContext).isQuarantineActive.value
+        val focusActive = FocusModeManager.getInstance(appContext).isFocusActive.value
 
-        // If trying to turn OFF while mandatory policy is active, reject
-        val decision = evaluatePolicy(enabled, nightActive, quarantineActive)
+        val decision = evaluatePolicy(enabled, nightActive, quarantineActive, focusActive)
         if (!enabled && !decision.canUserDisableManual) {
             return@withContext false
         }
 
         configDao.setManualDnsEnabled(enabled)
         _manualDnsPreference.value = enabled
+        configDao.getConfiguration()?.let { SyncManager.getInstance(appContext).enqueueDnsConfig(it) }
         reconcile("manual_user_toggle")
         true
     }
-
-    // --- Service Lifecycle Callbacks ---
 
     fun onServiceStarted() {
         if (_vpnRuntimeState.value != VpnRuntimeState.PROTECTED) {
@@ -215,6 +217,8 @@ class LemonPolicyCoordinator(private val context: Context) {
     }
 
     fun onServiceRevoked() {
+        // When the user activates Tailscale VPN to sync, Android cleanly revokes Lemon's VpnService.
+        // Record the event without aggressively fighting Tailscale for the VPN slot.
         _vpnRuntimeState.value = VpnRuntimeState.REVOKED
         recoveryAttempts = 0
 
@@ -223,11 +227,12 @@ class LemonPolicyCoordinator(private val context: Context) {
                 SecurityAuditEventEntity(
                     eventType = "VPN_REVOKED",
                     target = "Lemon",
-                    details = "Android VpnService.onRevoke() triggered. System VPN consent was deleted or revoked.",
-                    severity = "WARNING"
+                    details = "Android VpnService.onRevoke() triggered (Tailscale or system VPN switch).",
+                    severity = "INFO"
                 )
             )
-            LemonNotificationManager.notifyVpnRevoked(appContext)
+            // Immediately check sync in case Tailscale just came online
+            SyncManager.getInstance(appContext).syncNow()
         }
     }
 
@@ -236,37 +241,27 @@ class LemonPolicyCoordinator(private val context: Context) {
             _vpnRuntimeState.value = VpnRuntimeState.DISABLED
             return
         }
-
         if (_vpnRuntimeState.value == VpnRuntimeState.REVOKED) {
             return
         }
-
-        // Policy requires protection, but service stopped!
         if (recoveryAttempts < maxRecoveryAttempts) {
             recoveryAttempts++
             _vpnRuntimeState.value = VpnRuntimeState.RECOVERING
             scope.launch {
                 val backoffMs = (1000L * (1 shl (recoveryAttempts - 1)))
                 delay(backoffMs)
-                reconcile("recovery_attempt_$recoveryAttempts")
+                if (_effectiveDnsDesired.value && _vpnRuntimeState.value == VpnRuntimeState.RECOVERING) {
+                    CoconutVpnService.start(appContext)
+                }
             }
         } else {
             _vpnRuntimeState.value = VpnRuntimeState.FAILED
-            scope.launch {
-                auditDao.insert(
-                    SecurityAuditEventEntity(
-                        eventType = "VPN_RECOVERY_FAILED",
-                        target = "Lemon",
-                        details = "VPN restart failed after $maxRecoveryAttempts attempts.",
-                        severity = "ERROR"
-                    )
-                )
-            }
         }
     }
 
-    fun onServiceStoppedNormally() {
-        _vpnRuntimeState.value = VpnRuntimeState.DISABLED
-        recoveryAttempts = 0
+    fun onServiceStoppedCleanly() {
+        if (!_effectiveDnsDesired.value) {
+            _vpnRuntimeState.value = VpnRuntimeState.DISABLED
+        }
     }
 }

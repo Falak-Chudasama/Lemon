@@ -40,6 +40,12 @@ interface DomainRuleDao {
     @Query("DELETE FROM domain_rules WHERE ruleType = :type")
     suspend fun clearByType(type: String)
 
+    @Query("DELETE FROM domain_rules")
+    suspend fun clearAll()
+
+    @Query("SELECT * FROM domain_rules ORDER BY updatedAt DESC")
+    suspend fun getAllOnce(): List<DomainRuleEntity>
+
     @Query("SELECT COUNT(*) FROM domain_rules WHERE ruleType = 'BLOCK'")
     fun getBlockedDomainCountFlow(): Flow<Int>
 

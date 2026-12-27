@@ -5,6 +5,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.kapt")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 val localProperties = Properties().apply {
@@ -16,14 +17,14 @@ val localProperties = Properties().apply {
 
 android {
     namespace = "com.coconut"
-    compileSdk = 36
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.coconut"
         minSdk = 29
-        targetSdk = 36
-        versionCode = 4
-        versionName = "2.1.0"
+        targetSdk = 35
+        versionCode = 5
+        versionName = "2.2.0"
         manifestPlaceholders["appLabel"] = "Lemon"
     }
 
@@ -141,6 +142,9 @@ dependencies {
     kapt("androidx.room:room-compiler:2.6.1")
 
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.xerial:sqlite-jdbc:3.41.2.2")
 }

@@ -69,9 +69,16 @@ class Settings(BaseSettings):
     TAB_TITLE_PERSISTENCE_THRESHOLD_SECONDS: int = 300  # 5 minutes
     IDLE_TIMEOUT_SECONDS: int = 180  # 3 minutes
 
-    # Collector Selection
-    # If True, spawns collector.py as companion if native C# collector is not running
-    ENABLE_PYTHON_COLLECTOR: bool = True
+    # Passive Sync-Only Mode (Android client sync via Tailscale; ZERO desktop/Windows side effects)
+    SYNC_ONLY_MODE: bool = True
+    ENABLE_DESKTOP_ENFORCEMENT: bool = False
+
+    # MongoDB (Basket Suite Connection - matching Cherry)
+    MONGO_URI: str = "mongodb://127.0.0.1:10000/lemon"
+    DATABASE_NAME: str = "lemon"
+
+    # Collector Selection (disabled in sync-only mode)
+    ENABLE_PYTHON_COLLECTOR: bool = False
 
     # Content Filtering
     YOUTUBE_RESTRICTED_ENABLED: bool = False
@@ -114,6 +121,7 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
         "http://127.0.0.1:10000",
         "http://127.0.0.1:5080",
+        "https://leopard.tail067772.ts.net:8442",
         "https://basket.jam",
         "http://basket.jam",
     ]

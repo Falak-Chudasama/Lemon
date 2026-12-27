@@ -20,9 +20,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DomainChangeRequestEntity::class,
         DnsScheduleEntity::class,
         AppCategoryOverrideEntity::class,
-        QuarantineEntity::class
+        QuarantineEntity::class,
+        DnsServerEntity::class,
+        FocusStateEntity::class,
+        OutboxOpEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -38,6 +41,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun dnsScheduleDao(): DnsScheduleDao
     abstract fun appCategoryOverrideDao(): AppCategoryOverrideDao
     abstract fun quarantineDao(): QuarantineDao
+    abstract fun dnsServerDao(): DnsServerDao
+    abstract fun focusStateDao(): FocusStateDao
+    abstract fun outboxDao(): OutboxDao
 
     companion object {
         @Volatile
@@ -292,6 +298,79 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS dns_servers (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        name TEXT NOT NULL,
+                        protocol TEXT NOT NULL,
+                        endpoint TEXT NOT NULL,
+                        primaryIp TEXT NOT NULL,
+                        secondaryIp TEXT NOT NULL,
+                        port INTEGER NOT NULL,
+                        role TEXT NOT NULL,
+                        scheduleMode TEXT NOT NULL,
+                        isEnabled INTEGER NOT NULL,
+                        isPreset INTEGER NOT NULL,
+                        sortOrder INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS focus_state (
+                        id INTEGER PRIMARY KEY NOT NULL,
+                        isActive INTEGER NOT NULL,
+                        startedAtMs INTEGER NOT NULL,
+                        endsAtMs INTEGER NOT NULL,
+                        durationMinutes INTEGER NOT NULL,
+                        label TEXT NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    INSERT OR IGNORE INTO focus_state (id, isActive, startedAtMs, endsAtMs, durationMinutes, label)
+                    VALUES (1, 0, 0, 0, 45, 'Deep Focus')
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS outbox_ops (
+                        opId TEXT PRIMARY KEY NOT NULL,
+                        entity TEXT NOT NULL,
+                        recordId TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        fieldsJson TEXT NOT NULL,
+                        editedAtIso TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        lastError TEXT,
+                        createdAtMs INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                val now = System.currentTimeMillis()
+                seedDnsServersSql(db, now)
+            }
+        }
+
+        private fun seedDnsServersSql(db: SupportSQLiteDatabase, now: Long) {
+            DnsServerDefaults.seedServers(now).forEach { s ->
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO dns_servers (
+                        id, name, protocol, endpoint, primaryIp, secondaryIp, port,
+                        role, scheduleMode, isEnabled, isPreset, sortOrder, createdAt, updatedAt
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf<Any>(
+                        s.id, s.name, s.protocol, s.endpoint, s.primaryIp, s.secondaryIp, s.port,
+                        s.role, s.scheduleMode, if (s.isEnabled) 1 else 0, if (s.isPreset) 1 else 0,
+                        s.sortOrder, s.createdAt, s.updatedAt
+                    )
+                )
+            }
+        }
+
         fun get(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
@@ -304,7 +383,29 @@ abstract class AppDatabase : RoomDatabase() {
                         AppDatabase::class.java,
                         "coconut_snap.db"
                     )
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                        .addMigrations(
+                            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                        )
+                        .addCallback(object : Callback() {
+                            override fun onCreate(db: SupportSQLiteDatabase) {
+                                super.onCreate(db)
+                                val now = System.currentTimeMillis()
+                                seedDnsServersSql(db, now)
+                                db.execSQL("""
+                                    INSERT OR IGNORE INTO focus_state (id, isActive, startedAtMs, endsAtMs, durationMinutes, label)
+                                    VALUES (1, 0, 0, 0, 45, 'Deep Focus')
+                                """.trimIndent())
+                                db.execSQL("""
+                                    INSERT OR IGNORE INTO dns_schedule (id, enabled, startHour, startMinute, endHour, endMinute, lastEvaluatedAtEpochMillis)
+                                    VALUES (1, 1, 23, 0, 6, 0, 0)
+                                """.trimIndent())
+                                db.execSQL("""
+                                    INSERT OR IGNORE INTO dns_configuration (id, dnsEnabled, manualDnsEnabled, manualDnsConfirmed, blockThreats, blockAdultContent, blockAdsTrackers, autoUpdate, wifiOnly, dnsCacheEnabled, lastUpdateTimestamp, primaryUpstream, secondaryUpstream, customUpstreamEndpoint, upstreamProtocol)
+                                    VALUES (1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 'SYSTEM', '', '', 'SYSTEM')
+                                """.trimIndent())
+                            }
+                        })
                         .build()
                         .also { INSTANCE = it }
                 }

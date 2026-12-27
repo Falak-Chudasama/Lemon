@@ -34,6 +34,12 @@ interface SnappedAppDao {
     @Query("DELETE FROM snapped_apps WHERE packageName = :packageName")
     suspend fun deleteByPackageName(packageName: String): Int
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(apps: List<SnappedAppEntity>)
+
+    @Query("DELETE FROM snapped_apps")
+    suspend fun clearAll()
+
     @Query("SELECT COUNT(*) FROM snapped_apps")
     suspend fun count(): Int
 }

@@ -1,54 +1,40 @@
 package com.coconut.ui.screens
 
 import android.app.Activity
+import android.app.TimePickerDialog
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.HourglassEmpty
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.SearchOff
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -58,54 +44,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.fragment.app.FragmentActivity
-import com.coconut.R
-import com.coconut.data.DomainChangeOperation
-import com.coconut.data.DomainChangeRequestEntity
-import com.coconut.data.DomainRuleEntity
-import com.coconut.dns.DnsUpstreamPresets
+import com.coconut.data.DnsScheduleMode
+import com.coconut.data.DnsServerEntity
+import com.coconut.data.DnsServerRole
+import com.coconut.policy.ActiveDnsProfileMode
 import com.coconut.policy.VpnRuntimeState
-import com.coconut.ui.LemonTheme
 import com.coconut.ui.MainViewModel
-import com.coconut.ui.components.LemonBadge
-import com.coconut.ui.components.LemonBadgeStyle
-import com.coconut.ui.components.LemonCard
-import com.coconut.ui.components.LemonEmptyState
-import com.coconut.ui.components.LemonGroupedContainer
-import com.coconut.ui.components.LemonGroupedRow
-import com.coconut.ui.components.LemonMetricWell
-import com.coconut.ui.components.LemonSearchField
-import com.coconut.ui.components.LemonSectionEyebrow
-import com.coconut.ui.components.LemonSegmentItem
-import com.coconut.ui.components.LemonSegmentedControl
-import com.coconut.ui.components.LemonSwitch
+import com.coconut.ui.components.LemonParitySegmentedPills
+import com.coconut.ui.components.MonoTag
+import com.coconut.ui.components.TelemetryWell
+import com.coconut.ui.theme.AzeretMono
+import com.coconut.ui.theme.CherryHostGrotesk
+import com.coconut.ui.theme.LemonPageTitleStyle
+import com.coconut.ui.theme.LemonParityShapes
+import com.coconut.ui.theme.LocalLemonPalette
+import com.coconut.ui.theme.lemonCard
 
-/**
- * Pristine Redesigned Local DNS Screen conforming to the Fruits Family Quiet Utility Design System.
- * - Geometric Unbounded header with official Lemon brand shield
- * - Unified Engine Master Card with telemetry well
- * - Inset grouped containers for threat feeds, schedules, and custom rules
- * - Safe bottom padding (120dp) preventing bottom dock clipping
- */
 @Composable
 fun DnsScreen(viewModel: MainViewModel) {
     val state by viewModel.state.collectAsState()
+    val p = LocalLemonPalette.current
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
 
-    var showAddDomainDialog by remember { mutableStateOf(false) }
-    var domainInputText by remember { mutableStateOf("") }
-    var isBulkInput by remember { mutableStateOf(false) }
-    var showUpstreamDialog by remember { mutableStateOf(false) }
+    var filterMode by remember { mutableStateOf("All") }
+    var showServerModal by remember { mutableStateOf(false) }
+    var editingServer by remember { mutableStateOf<DnsServerEntity?>(null) }
 
     val vpnPrepareLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -115,48 +84,199 @@ fun DnsScreen(viewModel: MainViewModel) {
         }
     }
 
-    val blockedRules = remember(state.domainRules) {
-        state.domainRules.filter { it.ruleType == "BLOCK" }
-    }
-    val allowedRules = remember(state.domainRules) {
-        state.domainRules.filter { it.ruleType == "ALLOW" }
+    val schedule = state.dnsSchedule
+    val schedStartH = schedule?.startHour ?: 23
+    val schedStartM = schedule?.startMinute ?: 0
+    val schedEndH = schedule?.endHour ?: 6
+    val schedEndM = schedule?.endMinute ?: 0
+    val schedLabel = "%02d:%02d–%02d:%02d".format(schedStartH, schedStartM, schedEndH, schedEndM)
+
+    val (statusText, statusColor, statusBg) = when (state.vpnRuntimeState) {
+        VpnRuntimeState.PROTECTED -> Triple("PROTECTED", p.positive, p.positiveSoft)
+        VpnRuntimeState.STARTING, VpnRuntimeState.RECOVERING -> Triple("STARTING", p.info, p.infoSoft)
+        VpnRuntimeState.RUNNING -> Triple("TUN OPEN", p.info, p.infoSoft)
+        VpnRuntimeState.REVOKED -> Triple("VPN PAUSED", p.warning, p.warningSoft)
+        VpnRuntimeState.FAILED -> Triple("ERROR", p.danger, p.dangerSoft)
+        else -> Triple("OFF", p.textMuted, p.iconButtonBg)
     }
 
-    val currentRules = if (state.selectedRuleTab == "BLOCK") blockedRules else allowedRules
-    val filteredRules = remember(currentRules, state.domainFilterQuery) {
-        if (state.domainFilterQuery.isBlank()) currentRules
-        else currentRules.filter { it.domain.contains(state.domainFilterQuery, ignoreCase = true) }
+    val modeLabel = when (state.activeDnsMode) {
+        ActiveDnsProfileMode.QUARANTINE -> "QUARANTINE"
+        ActiveDnsProfileMode.FOCUS -> "FOCUS MODE"
+        ActiveDnsProfileMode.NIGHT -> "NIGHT $schedLabel"
+        ActiveDnsProfileMode.FREE_TIME -> "FREE TIME"
     }
 
-    // Determine authoritative high-level status badge
-    val (statusLabel, statusStyle) = when (state.vpnRuntimeState) {
-        VpnRuntimeState.PROTECTED -> "Protected" to LemonBadgeStyle.SUCCESS
-        VpnRuntimeState.STARTING, VpnRuntimeState.RECOVERING -> "Starting" to LemonBadgeStyle.INFO
-        VpnRuntimeState.REVOKED -> "Revoked" to LemonBadgeStyle.DANGER
-        VpnRuntimeState.FAILED -> "Failed" to LemonBadgeStyle.DANGER
-        VpnRuntimeState.RUNNING -> "Tunnel Open" to LemonBadgeStyle.INFO
-        else -> {
-            if (state.isInsideNightSchedule) "Scheduled" to LemonBadgeStyle.SCHEDULED
-            else if (state.isQuarantineActive) "Quarantine" to LemonBadgeStyle.SCHEDULED
-            else "Off" to LemonBadgeStyle.INACTIVE
+    val filteredServers = remember(state.dnsServers, filterMode) {
+        when (filterMode) {
+            "Free" -> state.dnsServers.filter { it.scheduleMode == DnsScheduleMode.FREE_TIME || it.scheduleMode == DnsScheduleMode.ALWAYS }
+            "Focus/Night" -> state.dnsServers.filter { it.scheduleMode == DnsScheduleMode.FOCUS_NIGHT || it.scheduleMode == DnsScheduleMode.ALWAYS }
+            "Always" -> state.dnsServers.filter { it.scheduleMode == DnsScheduleMode.ALWAYS }
+            else -> state.dnsServers
         }
     }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 160.dp),
+            .background(p.bg),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Status bar top spacing
-        item(key = "status_bar_spacing") {
-            Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars))
+        // Page Header (Azeret Mono matching Cherry's Newsreader page title)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("DNS", style = LemonPageTitleStyle.copy(color = p.textPrimary))
+                    Text(
+                        text = "PARALLEL MULTI-UPSTREAM FIREWALL",
+                        fontFamily = AzeretMono,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.5.sp,
+                        color = p.textMuted
+                    )
+                }
+                MonoTag(text = statusText, color = statusColor, background = statusBg)
+            }
         }
 
-        // 1. Page Header (Fruit Family PageShell pattern with Unbounded display title)
-        item(key = "dns_header") {
-            Column(modifier = Modifier.fillMaxWidth()) {
+        // Tailscale / VPN takeover friendly notice
+        if (state.vpnRuntimeState == VpnRuntimeState.REVOKED && state.effectiveDnsDesired) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(LemonParityShapes.card)
+                        .background(p.warningSoft)
+                        .border(1.dp, p.warning.copy(alpha = 0.35f), LemonParityShapes.card)
+                        .clickable {
+                            val prepare = VpnService.prepare(context)
+                            if (prepare != null) vpnPrepareLauncher.launch(prepare)
+                            else viewModel.toggleDns(true)
+                        }
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "DNS paused by another VPN",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.textPrimary
+                        )
+                        Text(
+                            text = "Finished syncing with Tailscale? Tap to resume Lemon DNS.",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 12.sp,
+                            color = p.textSecondary
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    MonoTag(text = "RESUME", color = p.onAccent, background = p.accent)
+                }
+            }
+        }
+
+        // Hero Engine Control Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lemonCard(p)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Local Loopback Shield",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.textPrimary
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MonoTag(
+                                text = modeLabel,
+                                color = if (state.activeDnsMode == ActiveDnsProfileMode.FREE_TIME) p.info else p.accentText,
+                                background = if (state.activeDnsMode == ActiveDnsProfileMode.FREE_TIME) p.infoSoft else p.accentSoft
+                            )
+                            MonoTag(
+                                text = "BLOCK-WINS",
+                                color = p.textSecondary,
+                                background = p.inputBg
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = state.effectiveDnsDesired,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                val prepare = VpnService.prepare(context)
+                                if (prepare != null) vpnPrepareLauncher.launch(prepare)
+                                else viewModel.toggleDns(true)
+                            } else {
+                                viewModel.toggleDns(false)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = p.accent,
+                            checkedThumbColor = p.onAccent
+                        )
+                    )
+                }
+
+                // Deep Networking Telemetry Strip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TelemetryWell("ACTIVE DNS", "${state.activeServerIds.size} ALL", p.accentText, Modifier.weight(1f))
+                    TelemetryWell("BLOCKED", state.blockedQueryCount.toString(), p.danger, Modifier.weight(1f))
+                    TelemetryWell("ALLOWED", state.allowedQueryCount.toString(), p.positive, Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "TUN 10.255.0.2 · fd00::2 · ZERO QUERY LOGS",
+                        fontFamily = AzeretMono,
+                        fontSize = 10.sp,
+                        color = p.textMuted
+                    )
+                    Text(
+                        text = "${state.domainRules.count { it.ruleType == "BLOCK" && it.isEnabled }} rules",
+                        fontFamily = AzeretMono,
+                        fontSize = 10.sp,
+                        color = p.textMuted
+                    )
+                }
+            }
+        }
+
+        // Focus Mode & Editable Schedule Window Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lemonCard(p)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -164,800 +284,398 @@ fun DnsScreen(viewModel: MainViewModel) {
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Surface(
-                            shape = LemonTheme.shapes.iconSquircle,
-                            color = LemonTheme.colors.cardBackground,
-                            border = BorderStroke(1.dp, LemonTheme.colors.cardBorder),
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Shield,
-                                    contentDescription = null,
-                                    tint = LemonTheme.colors.brandAmber,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-
-                        Column {
-                            Text(
-                                text = "DNS Shield",
-                                style = LemonTheme.typography.displayLarge.copy(
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = LemonTheme.colors.textPrimary
-                            )
-                        }
-                    }
-
-                    LemonBadge(
-                        text = statusLabel,
-                        style = statusStyle,
-                        showDot = true
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = when (state.vpnRuntimeState) {
-                        VpnRuntimeState.PROTECTED -> "On-device packet filter operational."
-                        VpnRuntimeState.STARTING, VpnRuntimeState.RECOVERING -> "Connecting local DNS tunnel..."
-                        VpnRuntimeState.REVOKED -> "VPN consent revoked by Android system."
-                        VpnRuntimeState.FAILED -> "Tunnel establishment failed."
-                        else -> if (state.isInsideNightSchedule) "Enforced by nightly schedule (23:00–06:00)."
-                        else if (state.isQuarantineActive) "Enforced by active Quarantine session."
-                        else "On-device packet filter and zero-logging DNS firewall."
-                    },
-                    style = LemonTheme.typography.bodyMedium.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    ),
-                    color = LemonTheme.colors.textSecondary
-                )
-            }
-        }
-
-        // 2. VPN Revocation Warning Banner (if revoked)
-        if (state.vpnRuntimeState == VpnRuntimeState.REVOKED) {
-            item(key = "vpn_recovery_card") {
-                Surface(
-                    shape = LemonTheme.shapes.card,
-                    color = LemonTheme.colors.dangerContainer,
-                    border = BorderStroke(1.dp, LemonTheme.colors.danger.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(LemonTheme.shapes.iconSquircle)
-                                    .background(LemonTheme.colors.danger.copy(alpha = 0.15f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Warning,
-                                    contentDescription = null,
-                                    tint = LemonTheme.colors.danger,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "VPN Consent Required",
-                                    style = LemonTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 14.sp),
-                                    color = LemonTheme.colors.onDangerContainer
-                                )
-                                Text(
-                                    text = "Re-grant VPN consent in Android settings",
-                                    style = LemonTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                    color = LemonTheme.colors.onDangerContainer.copy(alpha = 0.85f)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(100.dp),
-                            color = LemonTheme.colors.danger,
-                            modifier = Modifier.clickable {
-                                val prepareIntent = VpnService.prepare(context)
-                                if (prepareIntent != null) {
-                                    vpnPrepareLauncher.launch(prepareIntent)
-                                } else {
-                                    viewModel.toggleDns(true)
-                                }
-                            }
-                        ) {
-                            Text(
-                                text = "Restore",
-                                style = LemonTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Compact One-Time Confirmation Banner (only if unconfirmed)
-        if (!state.manualDnsConfirmed) {
-            item(key = "one_time_confirmation") {
-                Surface(
-                    shape = LemonTheme.shapes.card,
-                    color = LemonTheme.colors.cardSecondaryBackground,
-                    border = BorderStroke(1.dp, LemonTheme.colors.cardBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(LemonTheme.shapes.iconSquircle)
-                                    .background(LemonTheme.colors.brandYellow.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Dns,
-                                    contentDescription = null,
-                                    tint = LemonTheme.colors.brandAmber,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "Daytime Protection",
-                                    style = LemonTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 14.sp),
-                                    color = LemonTheme.colors.textPrimary
-                                )
-                                Text(
-                                    text = "Confirm to activate automatic daytime filtering",
-                                    style = LemonTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                    color = LemonTheme.colors.textSecondary
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(100.dp),
-                            color = LemonTheme.colors.primaryAccent,
-                            modifier = Modifier.clickable { viewModel.confirmManualDnsPreference(keepAlwaysOn = false) }
-                        ) {
-                            Text(
-                                text = "Confirm",
-                                style = LemonTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = LemonTheme.colors.onPrimaryAccent,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Master Engine Hero Card
-        item(key = "master_card") {
-            LemonCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(LemonTheme.shapes.iconSquircle)
-                                .background(LemonTheme.colors.brandYellow.copy(alpha = 0.15f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = null,
-                                tint = LemonTheme.colors.brandAmber,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column {
-                            Text(
-                                text = "DNS Protection",
-                                style = LemonTheme.typography.titleMedium.copy(
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = LemonTheme.colors.textPrimary
-                            )
-                            Text(
-                                text = if (state.isVpnRunning) "Encrypted loopback tunnel active" else "Protection is currently off",
-                                style = LemonTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = LemonTheme.colors.textSecondary
-                            )
-                        }
-                    }
-
-                    LemonSwitch(
-                        checked = state.isVpnRunning,
-                        onCheckedChange = { enable ->
-                            if (enable) {
-                                val prepareIntent = VpnService.prepare(context)
-                                if (prepareIntent != null) {
-                                    vpnPrepareLauncher.launch(prepareIntent)
-                                } else {
-                                    viewModel.toggleDns(true)
-                                }
-                            } else {
-                                viewModel.toggleDns(false)
-                            }
-                        }
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Inset Telemetry Strip (Kiwi Metric Delta Well)
-                LemonMetricWell(
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "10.255.0.2",
-                                style = LemonTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 13.sp),
-                                color = LemonTheme.colors.textPrimary
-                            )
-                            Text(
-                                text = "LOOPBACK",
-                                style = LemonTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp),
-                                color = LemonTheme.colors.textTertiary
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .height(22.dp)
-                                .width(1.dp)
-                                .background(LemonTheme.colors.separator)
-                        )
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "0 ms",
-                                style = LemonTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 13.sp),
-                                color = LemonTheme.colors.success
-                            )
-                            Text(
-                                text = "LATENCY",
-                                style = LemonTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp),
-                                color = LemonTheme.colors.textTertiary
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .height(22.dp)
-                                .width(1.dp)
-                                .background(LemonTheme.colors.separator)
-                        )
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "Zero Logs",
-                                style = LemonTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 13.sp),
-                                color = LemonTheme.colors.textPrimary
-                            )
-                            Text(
-                                text = "LOCAL ONLY",
-                                style = LemonTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp),
-                                color = LemonTheme.colors.textTertiary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. Threat Intelligence Feeds Section
-        item(key = "threat_intel_eyebrow") {
-            LemonSectionEyebrow(title = "THREAT INTELLIGENCE (HAGEZI)")
-        }
-        item(key = "threat_intel_card") {
-            LemonGroupedContainer {
-                LemonGroupedRow(
-                    title = "Malicious & Phishing",
-                    subtitle = "Block malware, command & control, and phishing",
-                    showDivider = true,
-                    trailingContent = {
-                        LemonSwitch(
-                            checked = state.dnsConfig?.blockThreats ?: true,
-                            onCheckedChange = { viewModel.updateDnsConfiguration(blockThreats = it) }
-                        )
-                    }
-                )
-                LemonGroupedRow(
-                    title = "Adult & Explicit Content",
-                    subtitle = "Enforce SafeSearch and adult domain restriction",
-                    showDivider = true,
-                    trailingContent = {
-                        LemonSwitch(
-                            checked = state.dnsConfig?.blockAdultContent ?: false,
-                            onCheckedChange = { viewModel.updateDnsConfiguration(blockAdultContent = it) }
-                        )
-                    }
-                )
-                LemonGroupedRow(
-                    title = "Trackers & Telemetry",
-                    subtitle = "Block telemetry trackers and behavioral profiling",
-                    showDivider = false,
-                    trailingContent = {
-                        LemonSwitch(
-                            checked = state.dnsConfig?.blockAdsTrackers ?: false,
-                            onCheckedChange = { viewModel.updateDnsConfiguration(blockAds = it) }
-                        )
-                    }
-                )
-            }
-        }
-
-        // 6. Schedule & Upstream Resolver Section
-        item(key = "schedule_eyebrow") {
-            LemonSectionEyebrow(title = "SCHEDULE & UPSTREAM")
-        }
-        item(key = "schedule_card") {
-            LemonGroupedContainer {
-                LemonGroupedRow(
-                    title = "Night Schedule (23:00 – 06:00)",
-                    subtitle = "Automatically enforce protection during sleep",
-                    showDivider = true,
-                    trailingContent = {
-                        LemonSwitch(
-                            checked = state.dnsSchedule?.enabled ?: false,
-                            onCheckedChange = viewModel::setScheduleEnabled
-                        )
-                    }
-                )
-
-                val activePresetName = DnsUpstreamPresets.PRESETS.find {
-                    it.id == (state.dnsConfig?.primaryUpstream ?: "SYSTEM")
-                }?.displayName ?: "Quad9 (Malware Blocking)"
-
-                LemonGroupedRow(
-                    title = "Upstream Resolver",
-                    subtitle = activePresetName,
-                    showDivider = false,
-                    onClick = { showUpstreamDialog = true },
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = "Select resolver",
-                            tint = LemonTheme.colors.textTertiary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                )
-            }
-        }
-
-        // 7. Pending 30-Day Requests (if any)
-        if (state.pendingDomainRequests.isNotEmpty()) {
-            item(key = "pending_requests_eyebrow") {
-                LemonSectionEyebrow(title = "PENDING CHANGES (${state.pendingDomainRequests.size})")
-            }
-            item(key = "pending_requests_container") {
-                LemonGroupedContainer {
-                    state.pendingDomainRequests.forEachIndexed { index, req ->
-                        PendingChangeRow(
-                            request = req,
-                            showDivider = index < state.pendingDomainRequests.lastIndex,
-                            onCancel = { viewModel.cancelPendingRequest(req.id) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // 8. Custom Rules Header & Controls
-        item(key = "custom_rules_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "CUSTOM RULES",
-                    style = LemonTheme.typography.labelSmall.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp
-                    ),
-                    color = LemonTheme.colors.textTertiary
-                )
-                Surface(
-                    shape = RoundedCornerShape(100.dp),
-                    color = LemonTheme.colors.cardSecondaryBackground,
-                    border = BorderStroke(1.dp, LemonTheme.colors.cardBorder),
-                    modifier = Modifier.clickable { showAddDomainDialog = true }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Add rule",
-                            tint = LemonTheme.colors.textPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(Icons.Rounded.Bolt, null, tint = p.accentText, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "Add Rule",
-                            style = LemonTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = LemonTheme.colors.textPrimary
+                            text = "Focus Mode",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.textPrimary
+                        )
+                    }
+                    if (state.isFocusActive) {
+                        val m = state.focusRemainingSeconds / 60L
+                        val s = state.focusRemainingSeconds % 60L
+                        MonoTag(
+                            text = "%02d:%02d".format(m, s),
+                            color = p.onAccent,
+                            background = p.accent
                         )
                     }
                 }
-            }
-        }
 
-        item(key = "rules_controls_block") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LemonSegmentedControl(
-                    items = listOf(
-                        LemonSegmentItem("BLOCK", "Blocklist", blockedRules.size),
-                        LemonSegmentItem("ALLOW", "Allowlist", allowedRules.size)
-                    ),
-                    selectedId = state.selectedRuleTab,
-                    onItemSelected = viewModel::setSelectedRuleTab
-                )
-
-                LemonSearchField(
-                    query = state.domainFilterQuery,
-                    onQueryChange = viewModel::setDomainFilterQuery,
-                    placeholder = "Filter ${if (state.selectedRuleTab == "BLOCK") "blocked" else "allowed"} domains..."
-                )
-            }
-        }
-
-        // 9. Grouped Domain Rules List
-        if (filteredRules.isEmpty()) {
-            item(key = "empty_domains") {
-                LemonEmptyState(
-                    icon = Icons.Default.SearchOff,
-                    title = if (state.selectedRuleTab == "BLOCK") "No blocked domains" else "No allowed domains",
-                    description = if (state.domainFilterQuery.isNotEmpty())
-                        "No rules match '${state.domainFilterQuery}'."
-                    else
-                        "You haven't added any custom domains to this list yet.",
-                    actionLabel = if (state.domainFilterQuery.isNotEmpty()) "Clear filter" else "Add domain",
-                    onActionClick = {
-                        if (state.domainFilterQuery.isNotEmpty()) {
-                            viewModel.setDomainFilterQuery("")
-                        } else {
-                            showAddDomainDialog = true
-                        }
-                    }
-                )
-            }
-        } else {
-            item(key = "grouped_rules_container") {
-                LemonGroupedContainer {
-                    filteredRules.forEachIndexed { index, rule ->
-                        LemonGroupedRow(
-                            title = rule.domain,
-                            subtitle = if (rule.source.equals("CUSTOM", ignoreCase = true)) "Custom rule" else rule.source,
-                            showDivider = index < filteredRules.lastIndex,
-                            trailingContent = {
-                                Surface(
-                                    shape = RoundedCornerShape(100.dp),
-                                    color = LemonTheme.colors.cardSecondaryBackground,
-                                    border = BorderStroke(1.dp, LemonTheme.colors.cardBorder),
-                                    modifier = Modifier.clickable {
-                                        if (activity != null) {
-                                            if (rule.ruleType == "BLOCK") {
-                                                viewModel.requestRemoveBlocklistDomain(activity, rule.domain)
-                                            } else {
-                                                viewModel.requestRemoveAllowlistDomain(activity, rule.domain)
-                                            }
-                                        }
-                                    }
-                                ) {
-                                    Text(
-                                        text = "Remove...",
-                                        style = LemonTheme.typography.labelSmall.copy(
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = LemonTheme.colors.danger,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // Add Domain Dialog
-    if (showAddDomainDialog) {
-        val isBlock = state.selectedRuleTab == "BLOCK"
-        AlertDialog(
-            onDismissRequest = {
-                showAddDomainDialog = false
-                domainInputText = ""
-            },
-            shape = LemonTheme.shapes.dialog,
-            containerColor = LemonTheme.colors.cardBackground,
-            title = {
-                Text(
-                    text = if (isBlock) "Add to Blocklist" else "Add to Allowlist",
-                    style = LemonTheme.typography.titleLarge.copy(
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = LemonTheme.colors.textPrimary
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = if (isBlock)
-                            "Biometric verification required. Takes effect immediately."
-                        else
-                            "Biometric verification required. 30-day delay applies before domain is allowed.",
-                        style = LemonTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        ),
-                        color = LemonTheme.colors.textSecondary
-                    )
-
-                    OutlinedTextField(
-                        value = domainInputText,
-                        onValueChange = { domainInputText = it },
-                        placeholder = { Text("example.com") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = !isBulkInput,
-                        maxLines = if (isBulkInput) 6 else 1,
-                        shape = LemonTheme.shapes.button,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            autoCorrectEnabled = false,
-                            imeAction = if (isBulkInput) ImeAction.Default else ImeAction.Done
-                        ),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = LemonTheme.colors.brandAmber,
-                            unfocusedBorderColor = LemonTheme.colors.cardBorder,
-                            focusedContainerColor = LemonTheme.colors.cardSecondaryBackground,
-                            unfocusedContainerColor = LemonTheme.colors.cardSecondaryBackground,
-                            focusedTextColor = LemonTheme.colors.textPrimary,
-                            unfocusedTextColor = LemonTheme.colors.textPrimary
-                        )
-                    )
-
+                if (state.isFocusActive) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Multiple lines (bulk import)",
-                            style = LemonTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                            color = LemonTheme.colors.textPrimary
+                            text = "Running Focus/Night DNS stack",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 12.5.sp,
+                            color = p.textSecondary
                         )
-                        LemonSwitch(
-                            checked = isBulkInput,
-                            onCheckedChange = { isBulkInput = it }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(LemonParityShapes.pill)
+                                .background(p.dangerSoft)
+                                .clickable { viewModel.stopFocusMode() }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text("End Focus", fontFamily = CherryHostGrotesk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.danger)
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(25, 45, 60, 90).forEach { mins ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(LemonParityShapes.pill)
+                                    .background(p.inputBg)
+                                    .border(1.dp, p.border, LemonParityShapes.pill)
+                                    .clickable { viewModel.startFocusMode(mins) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${mins}m",
+                                    fontFamily = AzeretMono,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = p.textPrimary
+                                )
+                            }
+                        }
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val input = domainInputText.trim()
-                        if (input.isNotEmpty() && activity != null) {
-                            if (isBulkInput) {
-                                viewModel.addBulkDomains(input, state.selectedRuleTab)
-                            } else {
-                                if (state.selectedRuleTab == "BLOCK") {
-                                    viewModel.requestAddBlocklistDomain(activity, input)
-                                } else {
-                                    viewModel.requestAddAllowlistDomain(activity, input)
-                                }
+
+                HorizontalDivider(thickness = 1.dp, color = p.border)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                TimePickerDialog(
+                                    context,
+                                    { _, sh, sm ->
+                                        TimePickerDialog(
+                                            context,
+                                            { _, eh, em ->
+                                                viewModel.updateScheduleWindow(sh, sm, eh, em)
+                                            },
+                                            schedEndH,
+                                            schedEndM,
+                                            true
+                                        ).show()
+                                    },
+                                    schedStartH,
+                                    schedStartM,
+                                    true
+                                ).show()
                             }
-                            showAddDomainDialog = false
-                            domainInputText = ""
+                    ) {
+                        Icon(Icons.Rounded.Schedule, null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
+                        Column {
+                            Text(
+                                text = "Scheduled Focus Window",
+                                fontFamily = CherryHostGrotesk,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.textPrimary
+                            )
+                            Text(
+                                text = "$schedLabel · Tap to edit",
+                                fontFamily = AzeretMono,
+                                fontSize = 10.5.sp,
+                                color = p.accentText
+                            )
                         }
-                    },
-                    shape = LemonTheme.shapes.button,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = LemonTheme.colors.primaryAccent,
-                        contentColor = LemonTheme.colors.onPrimaryAccent
-                    ),
-                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = "Save",
-                        style = LemonTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold
+                    }
+                    Switch(
+                        checked = schedule?.enabled ?: true,
+                        onCheckedChange = { viewModel.setScheduleEnabled(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = p.accent,
+                            checkedThumbColor = p.onAccent
                         )
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showAddDomainDialog = false
-                        domainInputText = ""
-                    },
-                    shape = LemonTheme.shapes.button
-                ) {
-                    Text(
-                        text = "Cancel",
-                        style = LemonTheme.typography.labelMedium,
-                        color = LemonTheme.colors.textSecondary
                     )
                 }
             }
-        )
-    }
+        }
 
-    // Upstream DNS Configuration Dialog
-    if (showUpstreamDialog) {
-        val currentPresetId = state.dnsConfig?.primaryUpstream ?: "SYSTEM"
-        var selectedPresetId by remember { mutableStateOf(currentPresetId) }
-        var customEndpointInput by remember { mutableStateOf(state.dnsConfig?.customUpstreamEndpoint ?: "") }
-
-        AlertDialog(
-            onDismissRequest = { showUpstreamDialog = false },
-            shape = LemonTheme.shapes.dialog,
-            containerColor = LemonTheme.colors.cardBackground,
-            title = {
-                Text(
-                    text = "Select Upstream DNS",
-                    style = LemonTheme.typography.titleLarge.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-                    color = LemonTheme.colors.textPrimary
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+        // Multi-DNS Servers Section Header + Add button
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    DnsUpstreamPresets.PRESETS.forEach { preset ->
-                        val isSelected = selectedPresetId == preset.id
-                        Row(
+                    Column {
+                        Text(
+                            text = "DNS SERVERS (${state.dnsServers.count { it.isEnabled }}/${state.dnsServers.size})",
+                            fontFamily = AzeretMono,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.textMuted
+                        )
+                        Text(
+                            text = "All active filter servers query in parallel",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 12.sp,
+                            color = p.textSecondary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(LemonParityShapes.pill)
+                            .background(p.accent)
+                            .clickable {
+                                editingServer = null
+                                showServerModal = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, "Add DNS", tint = p.onAccent, modifier = Modifier.size(15.dp))
+                        Text("Add", fontFamily = CherryHostGrotesk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.onAccent)
+                    }
+                }
+
+                LemonParitySegmentedPills(
+                    options = listOf("All", "Free", "Focus/Night", "Always"),
+                    selected = filterMode,
+                    onSelect = { filterMode = it }
+                )
+            }
+        }
+
+        // Multi-DNS Grouped Container
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lemonCard(p)
+            ) {
+                if (filteredServers.isEmpty()) {
+                    Text(
+                        text = "No DNS servers in this mode. Tap + Add to add one.",
+                        fontFamily = CherryHostGrotesk,
+                        fontSize = 13.sp,
+                        color = p.textMuted,
+                        modifier = Modifier.padding(18.dp)
+                    )
+                } else {
+                    filteredServers.forEachIndexed { idx, server ->
+                        val isLive = server.id in state.activeServerIds
+                        val telemetry = state.serverTelemetry[server.id]
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(LemonTheme.shapes.iconSquircle)
-                                .clickable { selectedPresetId = preset.id }
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clickable {
+                                    editingServer = server
+                                    showServerModal = true
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = { selectedPresetId = preset.id },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = LemonTheme.colors.brandAmber
-                                )
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = preset.displayName,
-                                    style = LemonTheme.typography.titleSmall.copy(
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    !server.isEnabled -> p.textMuted.copy(alpha = 0.25f)
+                                                    isLive -> p.positive
+                                                    else -> p.accentText.copy(alpha = 0.6f)
+                                                }
+                                            )
+                                    )
+                                    Text(
+                                        text = server.name,
+                                        fontFamily = CherryHostGrotesk,
                                         fontSize = 14.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = LemonTheme.colors.textPrimary
-                                )
-                                Text(
-                                    text = preset.description,
-                                    style = LemonTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                    color = LemonTheme.colors.textSecondary
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = p.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    MonoTag(
+                                        text = server.protocol,
+                                        color = p.info,
+                                        background = p.infoSoft
+                                    )
+                                }
+                                Switch(
+                                    checked = server.isEnabled,
+                                    onCheckedChange = { viewModel.toggleDnsServer(server) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedTrackColor = p.accent,
+                                        checkedThumbColor = p.onAccent
+                                    )
                                 )
                             }
+
+                            Text(
+                                text = server.endpoint.ifBlank { server.primaryIp },
+                                fontFamily = AzeretMono,
+                                fontSize = 10.5.sp,
+                                color = p.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val modeTag = when (server.scheduleMode) {
+                                    DnsScheduleMode.FREE_TIME -> Triple("FREE TIME", p.info, p.infoSoft)
+                                    DnsScheduleMode.FOCUS_NIGHT -> Triple("FOCUS/NIGHT", p.accentText, p.accentSoft)
+                                    else -> Triple("ALWAYS", p.positive, p.positiveSoft)
+                                }
+                                MonoTag(
+                                    text = modeTag.first,
+                                    color = modeTag.second,
+                                    background = modeTag.third,
+                                    modifier = Modifier.clickable {
+                                        val next = when (server.scheduleMode) {
+                                            DnsScheduleMode.ALWAYS -> DnsScheduleMode.FREE_TIME
+                                            DnsScheduleMode.FREE_TIME -> DnsScheduleMode.FOCUS_NIGHT
+                                            else -> DnsScheduleMode.ALWAYS
+                                        }
+                                        viewModel.updateDnsServerScheduleMode(server, next)
+                                    }
+                                )
+                                if (server.role == DnsServerRole.FALLBACK) {
+                                    MonoTag("FALLBACK", p.textSecondary, p.inputBg)
+                                }
+                                if (telemetry != null && telemetry.latencyMs > 0) {
+                                    MonoTag("${telemetry.latencyMs}ms", p.textPrimary, p.inputBg)
+                                }
+                                if (telemetry != null && telemetry.blockedCount > 0) {
+                                    MonoTag("${telemetry.blockedCount} blk", p.danger, p.dangerSoft)
+                                }
+                            }
+                        }
+                        if (idx < filteredServers.lastIndex) {
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = p.border)
                         }
                     }
+                }
+            }
+        }
 
-                    if (selectedPresetId == "CUSTOM") {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = customEndpointInput,
-                            onValueChange = { customEndpointInput = it },
-                            label = { Text("Server IP address") },
-                            placeholder = { Text("e.g. 94.140.14.14") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = LemonTheme.shapes.button,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = LemonTheme.colors.brandAmber,
-                                cursorColor = LemonTheme.colors.brandAmber
-                            )
+        // Local HaGeZi Threat Intelligence Feeds
+        item {
+            val cfg = state.dnsConfig
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lemonCard(p)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LOCAL THREAT FEEDS",
+                        fontFamily = AzeretMono,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.textMuted
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(LemonParityShapes.pill)
+                            .background(p.iconButtonBg)
+                            .clickable(enabled = !state.isUpdatingBlocklist) { viewModel.triggerBlocklistUpdate() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, tint = p.textSecondary, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = if (state.isUpdatingBlocklist) "Updating" else "Update",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.textPrimary
                         )
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val preset = DnsUpstreamPresets.getPreset(selectedPresetId)
-                        viewModel.updateUpstreamConfig(
-                            primary = selectedPresetId,
-                            secondary = if (selectedPresetId != "CUSTOM") preset.secondaryIp ?: "" else "",
-                            custom = customEndpointInput.trim(),
-                            protocol = "SYSTEM"
-                        )
-                        showUpstreamDialog = false
-                    },
-                    shape = LemonTheme.shapes.button,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = LemonTheme.colors.primaryAccent,
-                        contentColor = LemonTheme.colors.onPrimaryAccent
-                    )
-                ) {
-                    Text("Apply Provider", style = LemonTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+
+                FeedToggleRow("HaGeZi TIF Mini (Malware / Phishing)", cfg?.blockThreats ?: true) {
+                    viewModel.updateDnsConfiguration(blockThreats = it)
                 }
+                HorizontalDivider(thickness = 1.dp, color = p.border)
+                FeedToggleRow("HaGeZi NSFW (Adult Content)", cfg?.blockAdultContent ?: false) {
+                    viewModel.updateDnsConfiguration(blockAdultContent = it)
+                }
+                HorizontalDivider(thickness = 1.dp, color = p.border)
+                FeedToggleRow("HaGeZi Multi PRO Mini (Ads / Trackers)", cfg?.blockAdsTrackers ?: false) {
+                    viewModel.updateDnsConfiguration(blockAds = it)
+                }
+                if (!state.blocklistStatus.isNullOrBlank()) {
+                    Text(
+                        text = state.blocklistStatus!!,
+                        fontFamily = AzeretMono,
+                        fontSize = 10.sp,
+                        color = p.textMuted,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+        }
+    }
+
+    if (showServerModal) {
+        DnsServerModal(
+            existing = editingServer,
+            onDismiss = {
+                showServerModal = false
+                editingServer = null
             },
-            dismissButton = {
-                TextButton(
-                    onClick = { showUpstreamDialog = false },
-                    shape = LemonTheme.shapes.button
-                ) {
-                    Text("Cancel", style = LemonTheme.typography.labelMedium, color = LemonTheme.colors.textSecondary)
+            onSave = { server ->
+                viewModel.upsertDnsServer(server)
+                showServerModal = false
+                editingServer = null
+            },
+            onDelete = editingServer?.let { srv ->
+                {
+                    viewModel.deleteDnsServer(srv)
+                    showServerModal = false
+                    editingServer = null
                 }
             }
         )
@@ -965,43 +683,31 @@ fun DnsScreen(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun PendingChangeRow(
-    request: DomainChangeRequestEntity,
-    showDivider: Boolean,
-    onCancel: () -> Unit
+private fun FeedToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
 ) {
-    val remainingHours = remember(request.effectiveAtEpochMillis) {
-        val diff = request.effectiveAtEpochMillis - System.currentTimeMillis()
-        (diff / (1000 * 3600)).coerceAtLeast(0)
+    val p = LocalLemonPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontFamily = CherryHostGrotesk,
+            fontSize = 13.5.sp,
+            color = p.textPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = p.accent,
+                checkedThumbColor = p.onAccent
+            )
+        )
     }
-    val days = remainingHours / 24
-    val hours = remainingHours % 24
-    val countdownText = if (days > 0) "${days}d ${hours}h left" else "${hours}h left"
-
-    val actionLabel = if (request.operation == DomainChangeOperation.REMOVE_BLOCK) {
-        "Unblock: ${request.normalizedDomain}"
-    } else {
-        "Allow: ${request.normalizedDomain}"
-    }
-
-    LemonGroupedRow(
-        title = actionLabel,
-        subtitle = "Enforces in $countdownText",
-        showDivider = showDivider,
-        trailingContent = {
-            Surface(
-                shape = RoundedCornerShape(100.dp),
-                color = LemonTheme.colors.cardSecondaryBackground,
-                border = BorderStroke(1.dp, LemonTheme.colors.cardBorder),
-                modifier = Modifier.clickable(onClick = onCancel)
-            ) {
-                Text(
-                    text = "Cancel",
-                    style = LemonTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = LemonTheme.colors.textSecondary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
-    )
 }

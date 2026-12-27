@@ -6,16 +6,15 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.net.VpnService
 import android.os.Build
 import android.provider.Settings
 import com.coconut.data.AppDatabase
 import com.coconut.data.DnsScheduleEntity
+import com.coconut.sync.SyncManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.util.Calendar
-import java.util.TimeZone
 
 class DnsScheduleManager(private val context: Context) {
     private val appContext = context.applicationContext
@@ -46,10 +45,11 @@ class DnsScheduleManager(private val context: Context) {
         val endMinutes = endHour * 60 + endMinute
 
         return if (startMinutes > endMinutes) {
-            // Window crosses midnight (e.g., 23:00 to 06:00: >= 1380 OR < 360)
             currentMinutes >= startMinutes || currentMinutes < endMinutes
-        } else {
+        } else if (startMinutes < endMinutes) {
             currentMinutes in startMinutes until endMinutes
+        } else {
+            false
         }
     }
 
@@ -72,14 +72,12 @@ class DnsScheduleManager(private val context: Context) {
         }
 
         if (isInside) {
-            // Next boundary is the end boundary (e.g., 06:00)
             target.set(Calendar.HOUR_OF_DAY, endHour)
             target.set(Calendar.MINUTE, endMinute)
             if (target.timeInMillis <= nowCalendar.timeInMillis) {
                 target.add(Calendar.DAY_OF_YEAR, 1)
             }
         } else {
-            // Next boundary is the start boundary (e.g., 23:00)
             target.set(Calendar.HOUR_OF_DAY, startHour)
             target.set(Calendar.MINUTE, startMinute)
             if (target.timeInMillis <= nowCalendar.timeInMillis) {
@@ -107,57 +105,76 @@ class DnsScheduleManager(private val context: Context) {
         }
     }
 
-    /**
-     * Reconciles schedule enforcement state and arms the next AlarmManager boundary.
-     * Evaluates boundaries and coordinates with LemonPolicyCoordinator so manual preference
-     * and Quarantine policies are never overridden.
-     */
-    suspend fun reconcileSchedule(enforceBoundary: Boolean = true): Boolean = withContext(Dispatchers.IO) {
-        val schedule = scheduleDao.getSchedule() ?: DnsScheduleEntity(
+    suspend fun getScheduleOrDefault(): DnsScheduleEntity = withContext(Dispatchers.IO) {
+        scheduleDao.getSchedule() ?: DnsScheduleEntity(
             startHour = 23,
             startMinute = 0,
             endHour = 6,
             endMinute = 0,
             enabled = true
-        ).also {
-            scheduleDao.insertOrUpdate(it)
-        }
+        ).also { scheduleDao.insertOrUpdate(it) }
+    }
 
-        // Schedule is permanently enabled
-        if (!schedule.enabled) {
-            scheduleDao.setEnabled(true)
-        }
+    suspend fun isConfiguredWindowActive(): Boolean = withContext(Dispatchers.IO) {
+        val s = getScheduleOrDefault()
+        if (!s.enabled) return@withContext false
+        isInsideScheduleWindow(s.startHour, s.startMinute, s.endHour, s.endMinute)
+    }
 
+    suspend fun updateScheduleWindow(
+        startHour: Int,
+        startMinute: Int,
+        endHour: Int,
+        endMinute: Int,
+        enabled: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        val updated = DnsScheduleEntity(
+            id = 1,
+            enabled = enabled,
+            startHour = startHour.coerceIn(0, 23),
+            startMinute = startMinute.coerceIn(0, 59),
+            endHour = endHour.coerceIn(0, 23),
+            endMinute = endMinute.coerceIn(0, 59),
+            lastEvaluatedAtEpochMillis = System.currentTimeMillis()
+        )
+        scheduleDao.insertOrUpdate(updated)
+        SyncManager.getInstance(appContext).enqueueDnsSchedule(updated)
+        reconcileSchedule()
+    }
+
+    /**
+     * Reconciles schedule enforcement state using the user-configured start/end window
+     * and arms the next AlarmManager boundary.
+     */
+    suspend fun reconcileSchedule(enforceBoundary: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+        val schedule = getScheduleOrDefault()
         val now = System.currentTimeMillis()
         scheduleDao.updateLastEvaluated(now)
 
-        val isInside = isInsideScheduleWindow(
-            startHour = 23,
-            startMinute = 0,
-            endHour = 6,
-            endMinute = 0
+        val isInside = schedule.enabled && isInsideScheduleWindow(
+            startHour = schedule.startHour,
+            startMinute = schedule.startMinute,
+            endHour = schedule.endHour,
+            endMinute = schedule.endMinute
         )
 
-        // Delegate to LemonPolicyCoordinator so manual preference, night schedule, and Quarantine
-        // are evaluated authoritatively without conflicting.
         com.coconut.policy.LemonPolicyCoordinator.getInstance(appContext).reconcile("schedule_reconcile")
 
-        // Arm next alarm transition
-        armNextAlarm(23, 0, 6, 0)
+        if (schedule.enabled) {
+            armNextAlarm(schedule.startHour, schedule.startMinute, schedule.endHour, schedule.endMinute)
+        } else {
+            cancelNextAlarm()
+        }
 
-        // Also check if any 30-day domain requests have matured
         DomainQueueManager(appContext).applyMaturedRequests()
-
         isInside
     }
 
     private fun armNextAlarm(startHour: Int, startMinute: Int, endHour: Int, endMinute: Int) {
         val nextBoundaryMillis = calculateNextBoundaryEpochMillis(startHour, startMinute, endHour, endMinute)
-
         val intent = Intent(appContext, DnsScheduleReceiver::class.java).apply {
             action = ACTION_SCHEDULE_BOUNDARY
         }
-
         val pendingIntent = PendingIntent.getBroadcast(
             appContext,
             PENDING_INTENT_REQUEST_CODE,
@@ -168,31 +185,15 @@ class DnsScheduleManager(private val context: Context) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (alarmManager.canScheduleExactAlarms()) {
-                    alarmManager.setExactAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        nextBoundaryMillis,
-                        pendingIntent
-                    )
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextBoundaryMillis, pendingIntent)
                 } else {
-                    alarmManager.setAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        nextBoundaryMillis,
-                        pendingIntent
-                    )
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextBoundaryMillis, pendingIntent)
                 }
             } else {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    nextBoundaryMillis,
-                    pendingIntent
-                )
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextBoundaryMillis, pendingIntent)
             }
         } catch (_: SecurityException) {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                nextBoundaryMillis,
-                pendingIntent
-            )
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextBoundaryMillis, pendingIntent)
         }
     }
 
@@ -213,8 +214,10 @@ class DnsScheduleManager(private val context: Context) {
     }
 
     suspend fun setScheduleEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
-        scheduleDao.setEnabled(enabled)
+        val current = getScheduleOrDefault()
+        val updated = current.copy(enabled = enabled, lastEvaluatedAtEpochMillis = System.currentTimeMillis())
+        scheduleDao.insertOrUpdate(updated)
+        SyncManager.getInstance(appContext).enqueueDnsSchedule(updated)
         reconcileSchedule()
     }
 }
-

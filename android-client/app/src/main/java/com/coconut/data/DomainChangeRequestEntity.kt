@@ -78,5 +78,14 @@ interface DomainChangeRequestDao {
 
     @Query("SELECT COUNT(*) FROM domain_change_requests WHERE status = 'PENDING'")
     fun getPendingCountFlow(): Flow<Int>
+
+    @Query("SELECT * FROM domain_change_requests ORDER BY createdAtEpochMillis DESC")
+    suspend fun getAllOnce(): List<DomainChangeRequestEntity>
+
+    @Query("DELETE FROM domain_change_requests")
+    suspend fun clearAll()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(requests: List<DomainChangeRequestEntity>)
 }
 

@@ -20,6 +20,12 @@ import androidx.core.app.NotificationCompat
 import com.coconut.MainActivity
 import com.coconut.R
 import com.coconut.data.AppDatabase
+import com.coconut.data.DnsScheduleMode
+import com.coconut.data.DnsServerEntity
+import com.coconut.policy.ActiveDnsProfileMode
+import com.coconut.policy.FocusModeManager
+import com.coconut.policy.LemonPolicyCoordinator
+import com.coconut.policy.QuarantineManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +34,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
@@ -36,6 +43,7 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 private data class TcpDnsSession(
     val key: String,
@@ -56,6 +64,10 @@ class CoconutVpnService : VpnService() {
     private val upstreamResolver = DnsUpstreamResolver(dnsExecutor)
     private val tcpSessions = ConcurrentHashMap<String, TcpDnsSession>()
     @Volatile private var currentDnsConfig: com.coconut.data.DnsConfigurationEntity? = null
+    @Volatile private var activeServers: List<DnsServerEntity> = emptyList()
+    private val telemetryMap = ConcurrentHashMap<String, DnsServerTelemetry>()
+    private val blockedCounter = AtomicLong(0L)
+    private val allowedCounter = AtomicLong(0L)
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private var packetLoopJob: Job? = null
@@ -71,6 +83,18 @@ class CoconutVpnService : VpnService() {
 
         private val _isVpnRunning = MutableStateFlow(false)
         val isVpnRunning = _isVpnRunning.asStateFlow()
+
+        private val _activeServerIds = MutableStateFlow<Set<String>>(emptySet())
+        val activeServerIds = _activeServerIds.asStateFlow()
+
+        private val _serverTelemetry = MutableStateFlow<Map<String, DnsServerTelemetry>>(emptyMap())
+        val serverTelemetry = _serverTelemetry.asStateFlow()
+
+        private val _blockedQueryCount = MutableStateFlow(0L)
+        val blockedQueryCount = _blockedQueryCount.asStateFlow()
+
+        private val _allowedQueryCount = MutableStateFlow(0L)
+        val allowedQueryCount = _allowedQueryCount.asStateFlow()
 
         fun start(context: Context) {
             val intent = Intent(context, CoconutVpnService::class.java).apply {
@@ -131,6 +155,36 @@ class CoconutVpnService : VpnService() {
                         val ads = blocklistManager.loadAdsTrackersDomains()
                         policyEngine.updateAdsTrackersList(ads)
                     }
+                }
+            }
+        }
+
+        // Reactively select ALL active DNS servers for the current mode (FREE_TIME vs FOCUS_NIGHT)
+        serviceScope.launch {
+            val db = AppDatabase.get(applicationContext)
+            val coordinator = LemonPolicyCoordinator.getInstance(applicationContext)
+            combine(
+                db.dnsServerDao().observeAll(),
+                coordinator.activeProfileMode,
+                FocusModeManager.getInstance(applicationContext).isFocusActive,
+                QuarantineManager.getInstance(applicationContext).isQuarantineActive
+            ) { servers, mode, focusActive, quarantineActive ->
+                val isStrictWindow = focusActive || quarantineActive || mode != ActiveDnsProfileMode.FREE_TIME
+                servers.filter { s ->
+                    s.isEnabled && when (s.scheduleMode) {
+                        DnsScheduleMode.ALWAYS -> true
+                        DnsScheduleMode.FOCUS_NIGHT -> isStrictWindow
+                        DnsScheduleMode.FREE_TIME -> !isStrictWindow
+                        else -> true
+                    }
+                }
+            }.collectLatest { selected ->
+                val prevIds = activeServers.map { it.id }.toSet()
+                val nextIds = selected.map { it.id }.toSet()
+                activeServers = selected
+                _activeServerIds.value = nextIds
+                if (prevIds != nextIds) {
+                    dnsCache.clear() // Immediately apply new mode's DNS stack
                 }
             }
         }
@@ -227,6 +281,7 @@ class CoconutVpnService : VpnService() {
 
                     if (decision != PolicyDecision.ALLOW) {
                         // BLOCKED: Return synthetic local NXDOMAIN response
+                        _blockedQueryCount.value = blockedCounter.incrementAndGet()
                         val nxDomainDns = DnsPacketParser.buildNxDomainResponse(query)
                         val responsePacket = DnsPacketParser.wrapInIpUdpPacket(
                             dnsPayload = nxDomainDns,
@@ -274,11 +329,22 @@ class CoconutVpnService : VpnService() {
         tunOutStream: FileOutputStream
     ) {
         val cm = getSystemService(ConnectivityManager::class.java)
-        upstreamResolver.resolve(
+        upstreamResolver.resolveConsensus(
             query = query,
-            config = currentDnsConfig,
+            activeServers = activeServers,
+            legacyConfig = currentDnsConfig,
             physicalNetwork = activePhysicalNetwork,
             connectivityManager = cm,
+            onTelemetry = { serverId, latencyMs, blocked, err ->
+                val prev = telemetryMap[serverId] ?: DnsServerTelemetry()
+                telemetryMap[serverId] = DnsServerTelemetry(
+                    latencyMs = if (latencyMs > 0) latencyMs else prev.latencyMs,
+                    lastError = err,
+                    lastCheckedAt = System.currentTimeMillis(),
+                    blockedCount = prev.blockedCount + (if (blocked) 1L else 0L)
+                )
+                _serverTelemetry.value = telemetryMap.toMap()
+            },
             onSuccess = { answer ->
                 try {
                     // Inspect response for CNAME targets against policy
@@ -291,9 +357,11 @@ class CoconutVpnService : VpnService() {
                         }
                     }
 
-                    val finalDnsPayload = if (blockedByCname) {
+                    val finalDnsPayload = if (blockedByCname || upstreamResolver.isBlockedDnsResponse(answer)) {
+                        _blockedQueryCount.value = blockedCounter.incrementAndGet()
                         DnsPacketParser.buildNxDomainResponse(query)
                     } else {
+                        _allowedQueryCount.value = allowedCounter.incrementAndGet()
                         dnsCache.put(query.question.qname, query.question.qtype, answer, minTtl)
                         answer
                     }
@@ -474,11 +542,22 @@ class CoconutVpnService : VpnService() {
         outputStream: FileOutputStream
     ) {
         val cm = getSystemService(ConnectivityManager::class.java)
-        upstreamResolver.resolve(
+        upstreamResolver.resolveConsensus(
             query = query,
-            config = currentDnsConfig,
+            activeServers = activeServers,
+            legacyConfig = currentDnsConfig,
             physicalNetwork = activePhysicalNetwork,
             connectivityManager = cm,
+            onTelemetry = { serverId, latencyMs, blocked, err ->
+                val prev = telemetryMap[serverId] ?: DnsServerTelemetry()
+                telemetryMap[serverId] = DnsServerTelemetry(
+                    latencyMs = if (latencyMs > 0) latencyMs else prev.latencyMs,
+                    lastError = err,
+                    lastCheckedAt = System.currentTimeMillis(),
+                    blockedCount = prev.blockedCount + (if (blocked) 1L else 0L)
+                )
+                _serverTelemetry.value = telemetryMap.toMap()
+            },
             onSuccess = { answer ->
                 try {
                     val (minTtl, cnames) = DnsPacketParser.inspectResponse(answer)
@@ -489,9 +568,11 @@ class CoconutVpnService : VpnService() {
                             break
                         }
                     }
-                    val finalPayload = if (blockedByCname) {
+                    val finalPayload = if (blockedByCname || upstreamResolver.isBlockedDnsResponse(answer)) {
+                        _blockedQueryCount.value = blockedCounter.incrementAndGet()
                         DnsPacketParser.buildNxDomainResponse(query)
                     } else {
+                        _allowedQueryCount.value = allowedCounter.incrementAndGet()
                         dnsCache.put(query.question.qname, query.question.qtype, answer, minTtl)
                         answer
                     }
@@ -569,7 +650,7 @@ class CoconutVpnService : VpnService() {
         stopSelf()
 
         if (!isRevoked) {
-            com.coconut.policy.LemonPolicyCoordinator.getInstance(this).onServiceStoppedNormally()
+            com.coconut.policy.LemonPolicyCoordinator.getInstance(this).onServiceStoppedCleanly()
         }
     }
 

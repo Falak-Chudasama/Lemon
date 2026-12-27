@@ -1,62 +1,51 @@
-import React, { Suspense } from 'react'
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { ToastProvider } from './components/ui/ToastProvider'
-import { ThemeProvider } from './components/ui/ThemeProvider'
-import { Header } from './components/layout/Header'
-import { DirectionalPageTransition } from './components/layout/DirectionalPageTransition'
-import { ErrorBoundary } from './components/ui/ErrorBoundary'
-
-import ActivityView from './pages/ActivityView'
-import ShieldView from './pages/ShieldView'
-
-function LoadingFallback() {
-  return (
-    <div className="flex min-h-[40vh] items-center justify-center">
-      <div className="h-5 w-5 animate-spin rounded-full border-2 border-stone-300 dark:border-stone-700 border-t-stone-900 dark:border-t-stone-100" />
-    </div>
-  )
-}
+import React from 'react'
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <ToastProvider>
-        <BrowserRouter>
-          <div className="relative min-h-screen bg-[#F8F9F5] dark:bg-[#121310] text-stone-900 dark:text-stone-100 font-sans transition-colors duration-200 overflow-x-hidden">
-            {/* Ambient light fields to enable subtle glass refraction */}
-            <div className="pointer-events-none fixed top-12 -left-32 h-[500px] w-[500px] rounded-full bg-gradient-to-br from-lemon/[0.05] to-transparent blur-[110px] dark:from-lemon/[0.04]" />
-            <div className="pointer-events-none fixed top-1/3 -right-32 h-[480px] w-[480px] rounded-full bg-gradient-to-bl from-lemon/[0.04] to-transparent blur-[110px] dark:from-lemon/[0.03]" />
-            <div className="pointer-events-none fixed -bottom-32 left-1/4 h-[500px] w-[500px] rounded-full bg-gradient-to-tr from-stone-400/[0.03] to-transparent blur-[120px] dark:from-stone-600/[0.03]" />
-
-            <div className="relative z-10 pt-16 sm:pt-20">
-              <Header />
-              <ErrorBoundary>
-                <Suspense fallback={<LoadingFallback />}>
-                  <DirectionalPageTransition>
-                    <Routes>
-                      {/* Minimal 2-Tab Architecture: Activity & DNS Shield */}
-                      <Route path="/" element={<ActivityView />} />
-                      <Route path="/dns" element={<ShieldView />} />
-
-                      {/* Smooth Backward Compatibility Redirects */}
-                      <Route path="/activity" element={<Navigate to="/" replace />} />
-                      <Route path="/browser" element={<Navigate to="/" replace />} />
-                      <Route path="/applications" element={<Navigate to="/" replace />} />
-                      <Route path="/desktops" element={<Navigate to="/" replace />} />
-                      <Route path="/shield" element={<Navigate to="/dns" replace />} />
-                      <Route path="/control" element={<Navigate to="/dns" replace />} />
-                      <Route path="/quarantine" element={<Navigate to="/dns" replace />} />
-                      <Route path="/settings" element={<Navigate to="/dns" replace />} />
-                      <Route path="/enforcement" element={<Navigate to="/dns" replace />} />
-                      <Route path="*" element={<Navigate to="/" replace />} />
-                    </Routes>
-                  </DirectionalPageTransition>
-                </Suspense>
-              </ErrorBoundary>
-            </div>
+    <div className="min-h-screen bg-[#FFFFFF] dark:bg-[#121211] text-[#171715] dark:text-[#F4F3EF] flex items-center justify-center p-6">
+      <div className="w-full max-w-md rounded-[20px] bg-[#FFFFFF] dark:bg-[#1C1C1A] border border-black/[0.06] dark:border-white/[0.06] p-8 shadow-sm">
+        <div className="flex items-center gap-3 mb-6">
+          <img
+            src="/lemon-icon.png"
+            alt="Lemon"
+            className="w-9 h-9 rounded-[10px]"
+          />
+          <div>
+            <h1 className="font-mono text-[20px] font-semibold tracking-tight leading-none">
+              Lemon
+            </h1>
+            <p className="text-[12px] text-[#6D6A63] dark:text-[#8C8980] mt-1 font-mono">
+              WEB CLIENT RETIRED
+            </p>
           </div>
-        </BrowserRouter>
-      </ToastProvider>
-    </ThemeProvider>
+        </div>
+
+        <p className="text-[14px] leading-relaxed text-[#55534D] dark:text-[#B3B0A8] mb-5">
+          The Lemon web dashboard is intentionally paused. Lemon runs strictly
+          on your Android phone, while this host server operates in passive
+          sync-only mode over Tailscale to back up your rules, snaps, and DNS
+          profiles in MongoDB.
+        </p>
+
+        <div className="rounded-[12px] bg-[#F7F7F7] dark:bg-[#181816] border border-black/[0.05] dark:border-white/[0.06] p-4 space-y-2 font-mono text-[12px]">
+          <div className="flex items-center justify-between">
+            <span className="text-[#6D6A63] dark:text-[#8C8980]">MODE</span>
+            <span className="text-[#B45309] dark:text-[#FBDB7B] font-semibold">SYNC_ONLY</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#6D6A63] dark:text-[#8C8980]">DESKTOP DNS</span>
+            <span className="text-[#55534D] dark:text-[#B3B0A8]">DISABLED</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#6D6A63] dark:text-[#8C8980]">SYNC ENDPOINT</span>
+            <span className="text-[#171715] dark:text-[#F4F3EF]">/api/sync</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#6D6A63] dark:text-[#8C8980]">STORAGE</span>
+            <span className="text-[#171715] dark:text-[#F4F3EF]">mongodb/lemon</span>
+          </div>
+        </div>
+      </div>
+    </div>
   )
 }

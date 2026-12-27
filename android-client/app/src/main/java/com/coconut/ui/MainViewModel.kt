@@ -11,18 +11,23 @@ import com.coconut.data.AppCategoryOverrideEntity
 import com.coconut.data.CoconutRepository
 import com.coconut.data.DnsConfigurationEntity
 import com.coconut.data.DnsScheduleEntity
+import com.coconut.data.DnsServerEntity
 import com.coconut.data.DomainChangeRequestEntity
 import com.coconut.data.DomainRuleEntity
 import com.coconut.data.SnappedAppEntity
 import com.coconut.data.StrictModeConfigEntity
 import com.coconut.dns.CoconutVpnService
 import com.coconut.dns.DnsScheduleManager
+import com.coconut.dns.DnsServerTelemetry
+import com.coconut.policy.ActiveDnsProfileMode
+import com.coconut.policy.FocusModeManager
 import com.coconut.policy.LemonPolicyCoordinator
 import com.coconut.policy.QuarantineManager
 import com.coconut.policy.VpnRuntimeState
 import com.coconut.security.AppLockManager
 import com.coconut.security.BiometricHelper
 import com.coconut.service.SnapAccessibilityService
+import com.coconut.sync.SyncManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,6 +78,25 @@ data class MainUiState(
     val isQuarantineActive: Boolean = false,
     val quarantineRemainingSeconds: Long = 0L,
     val quarantinedPackages: Set<String> = emptySet(),
+    // Focus Mode State
+    val isFocusActive: Boolean = false,
+    val focusRemainingSeconds: Long = 0L,
+    val focusLabel: String = "Deep Focus",
+    val activeDnsMode: ActiveDnsProfileMode = ActiveDnsProfileMode.FREE_TIME,
+    // Multi-DNS State
+    val dnsServers: List<DnsServerEntity> = emptyList(),
+    val activeServerIds: Set<String> = emptySet(),
+    val serverTelemetry: Map<String, DnsServerTelemetry> = emptyMap(),
+    val blockedQueryCount: Long = 0L,
+    val allowedQueryCount: Long = 0L,
+    // Tailscale Sync State
+    val serverUrl: String = com.coconut.sync.SyncPreferences.DEFAULT_SERVER_URL,
+    val syncConnected: Boolean = false,
+    val isSyncing: Boolean = false,
+    val lastSyncStatus: String = "Never synced",
+    val lastSyncAt: String? = null,
+    val pendingSyncCount: Int = 0,
+    val selectedSnapSegment: String = "Apps", // "Apps" | "Sites"
     val installedApps: List<InstalledApp> = emptyList(),
     val snappedApps: List<SnappedAppEntity> = emptyList(),
     val domainRules: List<DomainRuleEntity> = emptyList(),
@@ -101,6 +125,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val pm = application.packageManager
     val coordinator = LemonPolicyCoordinator.getInstance(application)
     val quarantineManager = QuarantineManager.getInstance(application)
+    val focusModeManager = FocusModeManager.getInstance(application)
+    val syncManager = SyncManager.getInstance(application)
 
     private val _state = MutableStateFlow(MainUiState())
     val state: StateFlow<MainUiState> = _state.asStateFlow()
@@ -265,6 +291,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(blocklistStatus = status) }
             }
         }
+
+        // Active DNS Profile Mode (FREE_TIME / FOCUS / NIGHT / QUARANTINE)
+        viewModelScope.launch {
+            coordinator.activeProfileMode.collectLatest { mode ->
+                _state.update { it.copy(activeDnsMode = mode) }
+            }
+        }
+
+        // Focus Mode State
+        viewModelScope.launch {
+            focusModeManager.isFocusActive.collectLatest { active ->
+                _state.update { it.copy(isFocusActive = active) }
+            }
+        }
+        viewModelScope.launch {
+            focusModeManager.remainingSeconds.collectLatest { sec ->
+                _state.update { it.copy(focusRemainingSeconds = sec) }
+            }
+        }
+        viewModelScope.launch {
+            focusModeManager.focusLabel.collectLatest { lbl ->
+                _state.update { it.copy(focusLabel = lbl) }
+            }
+        }
+
+        // Multi-DNS Servers & Live Telemetry
+        viewModelScope.launch {
+            repo.observeDnsServers().collectLatest { servers ->
+                _state.update { it.copy(dnsServers = servers) }
+            }
+        }
+        viewModelScope.launch {
+            CoconutVpnService.activeServerIds.collectLatest { ids ->
+                _state.update { it.copy(activeServerIds = ids) }
+            }
+        }
+        viewModelScope.launch {
+            CoconutVpnService.serverTelemetry.collectLatest { map ->
+                _state.update { it.copy(serverTelemetry = map) }
+            }
+        }
+        viewModelScope.launch {
+            CoconutVpnService.blockedQueryCount.collectLatest { cnt ->
+                _state.update { it.copy(blockedQueryCount = cnt) }
+            }
+        }
+        viewModelScope.launch {
+            CoconutVpnService.allowedQueryCount.collectLatest { cnt ->
+                _state.update { it.copy(allowedQueryCount = cnt) }
+            }
+        }
+
+        // Tailscale Sync Telemetry
+        viewModelScope.launch {
+            syncManager.prefs.serverUrl.collectLatest { url ->
+                _state.update { it.copy(serverUrl = url) }
+            }
+        }
+        viewModelScope.launch {
+            syncManager.prefs.syncConnected.collectLatest { ok ->
+                _state.update { it.copy(syncConnected = ok) }
+            }
+        }
+        viewModelScope.launch {
+            syncManager.prefs.isSyncing.collectLatest { busy ->
+                _state.update { it.copy(isSyncing = busy) }
+            }
+        }
+        viewModelScope.launch {
+            syncManager.prefs.lastSyncStatus.collectLatest { st ->
+                _state.update { it.copy(lastSyncStatus = st) }
+            }
+        }
+        viewModelScope.launch {
+            syncManager.prefs.lastSyncAt.collectLatest { ts ->
+                _state.update { it.copy(lastSyncAt = ts) }
+            }
+        }
+        viewModelScope.launch {
+            syncManager.observePendingCount().collectLatest { count ->
+                _state.update { it.copy(pendingSyncCount = count) }
+            }
+        }
     }
 
     fun refresh() {
@@ -327,6 +436,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSelectedRuleTab(tab: String) {
         _state.update { it.copy(selectedRuleTab = tab) }
+    }
+
+    fun setSelectedSnapSegment(segment: String) {
+        _state.update { it.copy(selectedSnapSegment = segment) }
+    }
+
+    // --- TAILSCALE SYNC ACTIONS ---
+
+    fun syncNow() {
+        viewModelScope.launch {
+            val ok = syncManager.syncNow()
+            _state.update {
+                it.copy(
+                    bannerMessage = if (ok) "Synced with Lemon server" else null,
+                    errorMessage = if (!ok) "Server unreachable — connect Tailscale" else null
+                )
+            }
+        }
+    }
+
+    fun pushFullBackup() {
+        viewModelScope.launch {
+            val ok = syncManager.pushFullBackupNow()
+            _state.update {
+                it.copy(
+                    bannerMessage = if (ok) "Full backup pushed to MongoDB" else null,
+                    errorMessage = if (!ok) "Server unreachable — connect Tailscale" else null
+                )
+            }
+        }
+    }
+
+    fun setServerUrl(url: String) {
+        syncManager.prefs.setServerUrl(url)
+        viewModelScope.launch { syncManager.syncNow() }
+    }
+
+    // --- MULTI-DNS SERVER ACTIONS ---
+
+    fun upsertDnsServer(server: DnsServerEntity) {
+        viewModelScope.launch {
+            repo.upsertDnsServer(server)
+            _state.update { it.copy(bannerMessage = "Saved DNS ${server.name}") }
+        }
+    }
+
+    fun toggleDnsServer(server: DnsServerEntity) {
+        viewModelScope.launch {
+            repo.toggleDnsServer(server)
+        }
+    }
+
+    fun updateDnsServerScheduleMode(server: DnsServerEntity, mode: String) {
+        viewModelScope.launch {
+            repo.updateDnsServerScheduleMode(server, mode)
+        }
+    }
+
+    fun deleteDnsServer(server: DnsServerEntity) {
+        viewModelScope.launch {
+            repo.deleteDnsServer(server.id)
+            _state.update { it.copy(bannerMessage = "Removed ${server.name}") }
+        }
+    }
+
+    // --- FOCUS MODE & SCHEDULE WINDOW ACTIONS ---
+
+    fun startFocusMode(durationMinutes: Int, label: String = "Deep Focus") {
+        viewModelScope.launch {
+            focusModeManager.startFocus(durationMinutes, label)
+            refresh()
+            _state.update { it.copy(bannerMessage = "Focus Mode active (${durationMinutes}m)") }
+        }
+    }
+
+    fun stopFocusMode() {
+        viewModelScope.launch {
+            focusModeManager.stopFocus()
+            refresh()
+            _state.update { it.copy(bannerMessage = "Focus Mode ended") }
+        }
+    }
+
+    fun updateScheduleWindow(startHour: Int, startMinute: Int, endHour: Int, endMinute: Int) {
+        viewModelScope.launch {
+            repo.scheduleManager.updateScheduleWindow(startHour, startMinute, endHour, endMinute, enabled = true)
+            refresh()
+            val lbl = "%02d:%02d–%02d:%02d".format(startHour, startMinute, endHour, endMinute)
+            _state.update { it.copy(bannerMessage = "Focus schedule updated ($lbl)") }
+        }
     }
 
     fun clearBanner() {
@@ -484,6 +683,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 typedSnapText = ""
             )
         }
+    }
+
+    fun requestUnsnap(activity: FragmentActivity, packageName: String, label: String) {
+        BiometricHelper.authenticate(
+            activity = activity,
+            title = "Unsnap $label",
+            subtitle = "Biometric required to remove app interception",
+            allowDeviceCredential = true,
+            onSuccess = {
+                viewModelScope.launch {
+                    repo.removeSnap(packageName)
+                    _state.update { it.copy(bannerMessage = "Unsnapped $label") }
+                }
+            },
+            onError = { err ->
+                _state.update { it.copy(errorMessage = "Authentication failed: $err") }
+            }
+        )
     }
 
     // --- QUARANTINE ACTIONS ---
