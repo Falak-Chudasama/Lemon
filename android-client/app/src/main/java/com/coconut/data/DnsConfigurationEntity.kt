@@ -26,7 +26,9 @@ data class DnsConfigurationEntity(
     val primaryUpstream: String = "SYSTEM", // "SYSTEM", "ADGUARD_DEFAULT", "ADGUARD_FAMILY", "CLEANBROWSING_FAMILY", "CLOUDFLARE", "GOOGLE", "CUSTOM"
     val secondaryUpstream: String = "",
     val customUpstreamEndpoint: String = "",
-    val upstreamProtocol: String = "SYSTEM" // "SYSTEM", "DOT", "DOH"
+    val upstreamProtocol: String = "SYSTEM", // "SYSTEM", "DOT", "DOH"
+    val safeSearchEnabled: Boolean = false,
+    val youtubeRestrictedEnabled: Boolean = false
 )
 
 @Dao

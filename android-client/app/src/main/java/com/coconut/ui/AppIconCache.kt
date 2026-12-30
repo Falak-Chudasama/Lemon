@@ -61,13 +61,13 @@ object AppIconCache {
         if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
             val b = drawable.bitmap
             if (b.width > 0 && b.height > 0) {
-                // Resize to standard 72x72 to minimize memory and maximize scrolling frame rate
-                return Bitmap.createScaledBitmap(b, 72, 72, true)
+                // Resize to crisp 128x128 for FHD+ displays while keeping memory bounded
+                return Bitmap.createScaledBitmap(b, 128, 128, true)
             }
         }
-        val bitmap = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, 72, 72)
+        drawable.setBounds(0, 0, 128, 128)
         drawable.draw(canvas)
         return bitmap
     }

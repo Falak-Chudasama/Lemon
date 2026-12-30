@@ -5,6 +5,7 @@ import android.app.TimePickerDialog
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,8 +32,10 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -40,6 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,9 +61,11 @@ import androidx.compose.ui.platform.LocalContext
 import com.coconut.data.DnsScheduleMode
 import com.coconut.data.DnsServerEntity
 import com.coconut.data.DnsServerRole
+import com.coconut.dns.DnsScheduleManager
 import com.coconut.policy.ActiveDnsProfileMode
 import com.coconut.policy.VpnRuntimeState
 import com.coconut.ui.MainViewModel
+import com.coconut.ui.SiteIconCache
 import com.coconut.ui.components.LemonIconWell
 import com.coconut.ui.components.LemonParitySegmentedPills
 import com.coconut.ui.components.LemonPillButton
@@ -105,8 +112,10 @@ fun DnsScreen(viewModel: MainViewModel) {
     val schedStartM = schedule?.startMinute ?: 0
     val schedEndH = schedule?.endHour ?: 6
     val schedEndM = schedule?.endMinute ?: 0
-    val schedLabel = "%02d:%02d – %02d:%02d".format(schedStartH, schedStartM, schedEndH, schedEndM)
+    val schedLabel = DnsScheduleManager.formatWindow12H(schedStartH, schedStartM, schedEndH, schedEndM)
 
+    val isStrictWindow = state.activeDnsMode != ActiveDnsProfileMode.FREE_TIME
+    val isNightActive = state.activeDnsMode == ActiveDnsProfileMode.NIGHT
     val isProtected = state.vpnRuntimeState == VpnRuntimeState.PROTECTED
     val isStarting = state.vpnRuntimeState == VpnRuntimeState.STARTING ||
         state.vpnRuntimeState == VpnRuntimeState.RECOVERING ||
@@ -116,8 +125,8 @@ fun DnsScreen(viewModel: MainViewModel) {
     val modeSubtitle = when {
         isRevoked && state.effectiveDnsDesired -> "Paused by another VPN"
         state.activeDnsMode == ActiveDnsProfileMode.QUARANTINE -> "Quarantine active · Strict DNS"
+        isNightActive -> "Night lock · $schedLabel"
         state.activeDnsMode == ActiveDnsProfileMode.FOCUS -> "Focus mode active"
-        state.activeDnsMode == ActiveDnsProfileMode.NIGHT -> "Night lock · $schedLabel"
         isProtected -> "Free time · ${state.activeServerIds.size} DNS running"
         isStarting -> "Starting local DNS…"
         else -> "Off · tap Shield to start"
@@ -288,6 +297,7 @@ fun DnsScreen(viewModel: MainViewModel) {
                     }
                     LemonToggle(
                         checked = state.effectiveDnsDesired,
+                        enabled = !isStrictWindow,
                         onCheckedChange = { enable ->
                             if (enable) requestEnableDns() else viewModel.toggleDns(false)
                         }
@@ -331,7 +341,11 @@ fun DnsScreen(viewModel: MainViewModel) {
                                 text = if (state.isFocusActive) {
                                     val m = state.focusRemainingSeconds / 60L
                                     val s = state.focusRemainingSeconds % 60L
-                                    "%02d:%02d left · using Focus DNS".format(m, s)
+                                    if (isNightActive) {
+                                        "%02d:%02d left · Night lock continues".format(m, s)
+                                    } else {
+                                        "%02d:%02d left · using Focus DNS".format(m, s)
+                                    }
                                 } else {
                                     "Switches to Focus DNS immediately"
                                 },
@@ -391,7 +405,7 @@ fun DnsScreen(viewModel: MainViewModel) {
                     color = p.border
                 )
 
-                // Row 3: Night schedule (editable)
+                // Row 3: Night Lock (mandatory, 12H, NO toggle option)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -407,12 +421,12 @@ fun DnsScreen(viewModel: MainViewModel) {
                                         },
                                         schedEndH,
                                         schedEndM,
-                                        true
+                                        false
                                     ).show()
                                 },
                                 schedStartH,
                                 schedStartM,
-                                true
+                                false
                             ).show()
                         }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -421,8 +435,8 @@ fun DnsScreen(viewModel: MainViewModel) {
                 ) {
                     LemonIconWell(
                         icon = Icons.Rounded.Schedule,
-                        tint = if (schedule?.enabled == true) p.focusPurple else p.textSecondary,
-                        background = if (schedule?.enabled == true) p.focusPurpleSoft else p.iconButtonBg
+                        tint = p.focusPurple,
+                        background = p.focusPurpleSoft
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -443,9 +457,11 @@ fun DnsScreen(viewModel: MainViewModel) {
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    LemonToggle(
-                        checked = schedule?.enabled ?: true,
-                        onCheckedChange = { viewModel.setScheduleEnabled(it) }
+                    MonoTag(
+                        text = if (isNightActive) "Active" else "Always on",
+                        color = p.focusPurple,
+                        background = p.focusPurpleSoft,
+                        dotColor = if (isNightActive) p.focusPurple else null
                     )
                 }
             }
@@ -521,6 +537,17 @@ fun DnsScreen(viewModel: MainViewModel) {
                                 .substringBefore("/")
                                 .ifBlank { server.primaryIp }
                         }
+                        val iconHost = remember(server.endpoint, server.primaryIp, server.name) {
+                            resolveDnsIconHost(server)
+                        }
+                        val serverFavicon = remember(iconHost) {
+                            mutableStateOf(if (iconHost != null) SiteIconCache.getCached(iconHost) else null)
+                        }
+                        LaunchedEffect(iconHost) {
+                            if (iconHost != null && serverFavicon.value == null) {
+                                serverFavicon.value = SiteIconCache.loadIcon(context, iconHost)
+                            }
+                        }
                         val (modeLabel, modeColor, modeBg) = when (server.scheduleMode) {
                             DnsScheduleMode.FREE_TIME -> Triple("Free", p.info, p.infoSoft)
                             DnsScheduleMode.FOCUS_NIGHT -> Triple("Focus", p.accentText, p.accentSoft)
@@ -539,15 +566,35 @@ fun DnsScreen(viewModel: MainViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            LemonIconWell(
-                                icon = Icons.Rounded.Dns,
-                                tint = when {
-                                    isLive -> p.positive
-                                    server.isEnabled -> p.textSecondary
-                                    else -> p.textMuted.copy(alpha = 0.55f)
-                                },
-                                background = if (isLive) p.positiveSoft else p.iconButtonBg
-                            )
+                            val srvBmp = serverFavicon.value
+                            if (srvBmp != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(LemonParityShapes.iconWell)
+                                        .background(if (isLive) p.positiveSoft else p.inputBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = srvBmp,
+                                        contentDescription = server.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                    )
+                                }
+                            } else {
+                                LemonIconWell(
+                                    icon = Icons.Rounded.Dns,
+                                    tint = when {
+                                        isLive -> p.positive
+                                        server.isEnabled -> p.textSecondary
+                                        else -> p.textMuted.copy(alpha = 0.55f)
+                                    },
+                                    background = if (isLive) p.positiveSoft else p.iconButtonBg
+                                )
+                            }
 
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -619,7 +666,41 @@ fun DnsScreen(viewModel: MainViewModel) {
             }
         }
 
-        // 6. Blocklists Card (matching simplified webapp)
+        // 6. SafeSearch & Content Filters (SafeSearch & YouTube Restricted forced ON in Focus/Night Lock)
+        item {
+            val cfg = state.dnsConfig
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LemonSectionHeader(
+                    title = "SafeSearch & filters",
+                    subtitle = if (isStrictWindow) "SafeSearch locked on during Focus / Night lock" else "Built-in search & HaGeZi protection"
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .lemonCard(p)
+                ) {
+                    BlocklistRow(
+                        icon = Icons.Rounded.Search,
+                        title = "SafeSearch",
+                        subtitle = if (isStrictWindow) "Forced on · Google, Bing, DuckDuckGo" else "Google, Bing, DuckDuckGo",
+                        checked = state.effectiveSafeSearch,
+                        locked = isStrictWindow,
+                        onCheckedChange = { viewModel.updateDnsConfiguration(safeSearchEnabled = it) }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(start = 62.dp, end = 16.dp), thickness = 1.dp, color = p.border)
+                    BlocklistRow(
+                        icon = Icons.Rounded.PlayCircleOutline,
+                        title = "YouTube Restricted",
+                        subtitle = if (isStrictWindow) "Forced on · strict filter" else "Hides mature videos & comments",
+                        checked = state.effectiveYoutubeRestricted,
+                        locked = isStrictWindow,
+                        onCheckedChange = { viewModel.updateDnsConfiguration(youtubeRestrictedEnabled = it) }
+                    )
+                }
+            }
+        }
+
+        // 7. Blocklists Card (matching simplified webapp)
         item {
             val cfg = state.dnsConfig
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -693,12 +774,44 @@ fun DnsScreen(viewModel: MainViewModel) {
     }
 }
 
+private val IPV4_DNS_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+
+private fun resolveDnsIconHost(server: DnsServerEntity): String? {
+    val raw = "${server.endpoint} ${server.primaryIp} ${server.name}".lowercase()
+    return when {
+        "quad9" in raw || server.primaryIp in setOf("9.9.9.9", "149.112.112.112") -> "quad9.net"
+        "cloudflare" in raw || server.primaryIp in setOf("1.1.1.1", "1.0.0.1", "1.1.1.2", "1.1.1.3") -> "cloudflare.com"
+        "adguard" in raw || server.primaryIp.startsWith("94.140.") -> "adguard-dns.io"
+        "cleanbrowsing" in raw || server.primaryIp.startsWith("185.228.") -> "cleanbrowsing.org"
+        "nextdns" in raw || server.primaryIp.startsWith("45.90.") -> "nextdns.io"
+        "controld" in raw || server.primaryIp.startsWith("76.76.2.") -> "controld.com"
+        "opendns" in raw || server.primaryIp.startsWith("208.67.") -> "opendns.com"
+        "mullvad" in raw -> "mullvad.net"
+        "rethinkdns" in raw -> "rethinkdns.com"
+        "yandex" in raw || server.primaryIp.startsWith("77.88.8.") -> "dns.yandex.com"
+        "dns.google" in raw || server.primaryIp in setOf("8.8.8.8", "8.8.4.4") -> "dns.google"
+        else -> {
+            val host = server.endpoint
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .removePrefix("tls://")
+                .substringBefore("/")
+                .substringBefore(":")
+                .trim()
+                .lowercase()
+            if (host.isNotBlank() && host.contains(".") && !IPV4_DNS_REGEX.matches(host) && !host.contains(":")) host
+            else null
+        }
+    }
+}
+
 @Composable
 private fun BlocklistRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
     subtitle: String,
     checked: Boolean,
+    locked: Boolean = false,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val p = LocalLemonPalette.current
@@ -734,6 +847,15 @@ private fun BlocklistRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        LemonToggle(checked = checked, onCheckedChange = onCheckedChange)
+        if (locked) {
+            MonoTag(
+                text = "Locked",
+                color = p.accentText,
+                background = p.accentSoft,
+                dotColor = p.accentText
+            )
+        } else {
+            LemonToggle(checked = checked, onCheckedChange = onCheckedChange)
+        }
     }
 }

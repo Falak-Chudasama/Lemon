@@ -83,6 +83,8 @@ data class MainUiState(
     val focusRemainingSeconds: Long = 0L,
     val focusLabel: String = "Deep Focus",
     val activeDnsMode: ActiveDnsProfileMode = ActiveDnsProfileMode.FREE_TIME,
+    val effectiveSafeSearch: Boolean = false,
+    val effectiveYoutubeRestricted: Boolean = false,
     // Multi-DNS State
     val dnsServers: List<DnsServerEntity> = emptyList(),
     val activeServerIds: Set<String> = emptySet(),
@@ -220,10 +222,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Nightly DNS Schedule
+        // Nightly DNS Schedule (mandatory Night Lock — always active inside window)
         viewModelScope.launch {
             repo.observeDnsSchedule().collect { schedule ->
-                val inside = schedule != null && schedule.enabled &&
+                val inside = schedule != null &&
                         repo.scheduleManager.isInsideScheduleWindow(
                             startHour = schedule.startHour,
                             startMinute = schedule.startMinute,
@@ -292,10 +294,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Active DNS Profile Mode (FREE_TIME / FOCUS / NIGHT / QUARANTINE)
+        // Active DNS Profile Mode & Effective SafeSearch / YouTube Restricted
         viewModelScope.launch {
             coordinator.activeProfileMode.collectLatest { mode ->
                 _state.update { it.copy(activeDnsMode = mode) }
+            }
+        }
+        viewModelScope.launch {
+            coordinator.effectiveSafeSearch.collectLatest { on ->
+                _state.update { it.copy(effectiveSafeSearch = on) }
+            }
+        }
+        viewModelScope.launch {
+            coordinator.effectiveYoutubeRestricted.collectLatest { on ->
+                _state.update { it.copy(effectiveYoutubeRestricted = on) }
             }
         }
 
@@ -378,7 +390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh() {
         val schedule = _state.value.dnsSchedule
-        val inside = schedule != null && schedule.enabled &&
+        val inside = schedule != null &&
                 repo.scheduleManager.isInsideScheduleWindow(
                     startHour = schedule.startHour,
                     startMinute = schedule.startMinute,
@@ -521,10 +533,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateScheduleWindow(startHour: Int, startMinute: Int, endHour: Int, endMinute: Int) {
         viewModelScope.launch {
-            repo.scheduleManager.updateScheduleWindow(startHour, startMinute, endHour, endMinute, enabled = true)
+            repo.scheduleManager.updateScheduleWindow(startHour, startMinute, endHour, endMinute)
             refresh()
-            val lbl = "%02d:%02d–%02d:%02d".format(startHour, startMinute, endHour, endMinute)
-            _state.update { it.copy(bannerMessage = "Focus schedule updated ($lbl)") }
+            val lbl = DnsScheduleManager.formatWindow12H(startHour, startMinute, endHour, endMinute)
+            _state.update { it.copy(bannerMessage = "Night lock set to $lbl") }
         }
     }
 
@@ -749,9 +761,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val allowed = coordinator.setManualDnsPreference(enable)
             if (!allowed) {
+                val s = _state.value.dnsSchedule
+                val lbl = DnsScheduleManager.formatWindow12H(s?.startHour ?: 23, s?.startMinute ?: 0, s?.endHour ?: 6, s?.endMinute ?: 0)
                 _state.update {
                     it.copy(
-                        errorMessage = "DNS locked ON: Night schedule (23:00–06:00) or Quarantine is active"
+                        errorMessage = "DNS locked ON during Night Lock ($lbl), Focus, or Quarantine"
                     )
                 }
             } else {
@@ -924,10 +938,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         blockAdultContent: Boolean? = null,
         blockAds: Boolean? = null,
         autoUpdate: Boolean? = null,
-        wifiOnly: Boolean? = null
+        wifiOnly: Boolean? = null,
+        safeSearchEnabled: Boolean? = null,
+        youtubeRestrictedEnabled: Boolean? = null
     ) {
         viewModelScope.launch {
-            repo.updateDnsConfiguration(blockThreats, blockAdultContent, blockAds, autoUpdate, wifiOnly)
+            repo.updateDnsConfiguration(
+                blockThreats, blockAdultContent, blockAds, autoUpdate, wifiOnly,
+                safeSearchEnabled, youtubeRestrictedEnabled
+            )
         }
     }
 

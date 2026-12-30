@@ -34,9 +34,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.HorizontalDivider
@@ -55,11 +53,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.coconut.R
 import com.coconut.ui.AppThemeMode
 import com.coconut.ui.MainViewModel
 import com.coconut.ui.ThemePreferences
@@ -210,35 +210,46 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         )
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.inputBg)
-                            .border(1.dp, p.border, RoundedCornerShape(10.dp))
-                            .clickable { editingUrl = true }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = state.serverUrl,
-                            fontFamily = AzeretMono,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = p.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "Edit",
-                            fontFamily = CherryHostGrotesk,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = p.accentText,
-                            modifier = Modifier.padding(start = 10.dp)
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Server URL",
+                                fontFamily = CherryHostGrotesk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.textMuted
+                            )
+                            Text(
+                                text = "Edit",
+                                fontFamily = CherryHostGrotesk,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.accentText,
+                                modifier = Modifier.clickable { editingUrl = true }
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.inputBg)
+                                .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = state.serverUrl,
+                                fontFamily = AzeretMono,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                color = p.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -255,14 +266,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         },
                         variant = LemonPillVariant.SECONDARY,
                         icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        compact = true
-                    )
-                    LemonPillButton(
-                        text = "Backup",
-                        onClick = { viewModel.pushFullBackup() },
-                        variant = LemonPillVariant.SECONDARY,
-                        icon = Icons.Rounded.CloudUpload,
-                        enabled = !state.isSyncing,
                         compact = true
                     )
                     Spacer(Modifier.weight(1f))
@@ -321,11 +324,20 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        LemonIconWell(
-                            icon = Icons.Rounded.Fingerprint,
-                            tint = if (state.isAppLockEnabled) p.accentText else p.textSecondary,
-                            background = if (state.isAppLockEnabled) p.accentSoft else p.iconButtonBg
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (state.isAppLockEnabled) p.accentSoft else p.iconButtonBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_fingerprint),
+                                contentDescription = null,
+                                tint = if (state.isAppLockEnabled) p.accentText else p.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Biometric app lock",
@@ -335,7 +347,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                                 color = p.textPrimary
                             )
                             Text(
-                                text = "Require fingerprint when opening Lemon",
+                                text = "Require fingerprint on open",
                                 fontFamily = CherryHostGrotesk,
                                 fontSize = 12.sp,
                                 color = p.textMuted,

@@ -37,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
@@ -358,7 +357,6 @@ fun CoconutApp(viewModel: MainViewModel) {
             onDismiss = { showSyncModal = false },
             onSaveServerUrl = { viewModel.setServerUrl(it) },
             onSyncNow = { viewModel.syncNow() },
-            onFullBackup = { viewModel.pushFullBackup() },
             onToggleAppLock = { viewModel.toggleAppLockEnabled(it) },
             onChangeTheme = { viewModel.themePreferences.setThemeMode(it) }
         )
@@ -553,7 +551,7 @@ private fun LemonLockScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Fingerprint,
+                            painter = painterResource(R.drawable.ic_fingerprint),
                             contentDescription = null,
                             tint = fpTint,
                             modifier = Modifier.size(20.dp)

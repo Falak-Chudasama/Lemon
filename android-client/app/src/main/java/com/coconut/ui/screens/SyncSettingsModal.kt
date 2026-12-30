@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VpnKey
@@ -83,7 +82,6 @@ fun SyncSettingsModal(
     onDismiss: () -> Unit,
     onSaveServerUrl: (String) -> Unit,
     onSyncNow: () -> Unit,
-    onFullBackup: () -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onChangeTheme: (AppThemeMode) -> Unit
 ) {
@@ -210,14 +208,6 @@ fun SyncSettingsModal(
                 },
                 variant = LemonPillVariant.SECONDARY,
                 icon = if (copiedUrl) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                compact = true
-            )
-            LemonPillButton(
-                text = "Backup",
-                onClick = onFullBackup,
-                variant = LemonPillVariant.SECONDARY,
-                icon = Icons.Rounded.CloudUpload,
-                enabled = !isSyncing,
                 compact = true
             )
             Spacer(Modifier.weight(1f))

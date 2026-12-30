@@ -70,6 +70,12 @@ class LemonPolicyCoordinator(private val context: Context) {
     private val _activeProfileMode = MutableStateFlow(ActiveDnsProfileMode.FREE_TIME)
     val activeProfileMode: StateFlow<ActiveDnsProfileMode> = _activeProfileMode.asStateFlow()
 
+    private val _effectiveSafeSearch = MutableStateFlow(false)
+    val effectiveSafeSearch: StateFlow<Boolean> = _effectiveSafeSearch.asStateFlow()
+
+    private val _effectiveYoutubeRestricted = MutableStateFlow(false)
+    val effectiveYoutubeRestricted: StateFlow<Boolean> = _effectiveYoutubeRestricted.asStateFlow()
+
     private val _lastVerifiedEpochMillis = MutableStateFlow(0L)
     val lastVerifiedEpochMillis: StateFlow<Long> = _lastVerifiedEpochMillis.asStateFlow()
 
@@ -143,11 +149,17 @@ class LemonPolicyCoordinator(private val context: Context) {
             val nightActive = isNightScheduleActive()
             val quarantineActive = QuarantineManager.getInstance(appContext).isQuarantineActive.value
             val focusActive = FocusModeManager.getInstance(appContext).isFocusActive.value
+            val isStrictWindow = nightActive || quarantineActive || focusActive
 
+            // SafeSearch & YouTube Restricted are ALWAYS forced ON during Focus Mode, Night Lock, or Quarantine
+            _effectiveSafeSearch.value = config.safeSearchEnabled || isStrictWindow
+            _effectiveYoutubeRestricted.value = config.youtubeRestrictedEnabled || isStrictWindow
+
+            // Priority order guarantees NO loophole when Focus Mode expires during Night Lock (e.g. 11:30 PM)
             _activeProfileMode.value = when {
                 quarantineActive -> ActiveDnsProfileMode.QUARANTINE
-                focusActive -> ActiveDnsProfileMode.FOCUS
                 nightActive -> ActiveDnsProfileMode.NIGHT
+                focusActive -> ActiveDnsProfileMode.FOCUS
                 else -> ActiveDnsProfileMode.FREE_TIME
             }
 

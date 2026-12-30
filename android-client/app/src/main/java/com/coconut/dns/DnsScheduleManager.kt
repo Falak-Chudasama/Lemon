@@ -25,6 +25,20 @@ class DnsScheduleManager(private val context: Context) {
     companion object {
         const val ACTION_SCHEDULE_BOUNDARY = "com.coconut.action.DNS_SCHEDULE_BOUNDARY"
         const val PENDING_INTENT_REQUEST_CODE = 4040
+
+        fun formatTime12H(hour24: Int, minute: Int): String {
+            val period = if (hour24 < 12) "AM" else "PM"
+            val hour12 = when {
+                hour24 == 0 -> 12
+                hour24 > 12 -> hour24 - 12
+                else -> hour24
+            }
+            return if (minute == 0) "$hour12:00 $period" else "%d:%02d %s".format(hour12, minute, period)
+        }
+
+        fun formatWindow12H(startHour: Int, startMinute: Int, endHour: Int, endMinute: Int): String {
+            return "${formatTime12H(startHour, startMinute)} – ${formatTime12H(endHour, endMinute)}"
+        }
     }
 
     val scheduleFlow: Flow<DnsScheduleEntity?> = scheduleDao.getScheduleFlow()
@@ -117,7 +131,7 @@ class DnsScheduleManager(private val context: Context) {
 
     suspend fun isConfiguredWindowActive(): Boolean = withContext(Dispatchers.IO) {
         val s = getScheduleOrDefault()
-        if (!s.enabled) return@withContext false
+        // Night Lock is permanently mandatory; never bypassable even if DB flag was toggled off
         isInsideScheduleWindow(s.startHour, s.startMinute, s.endHour, s.endMinute)
     }
 
@@ -125,12 +139,11 @@ class DnsScheduleManager(private val context: Context) {
         startHour: Int,
         startMinute: Int,
         endHour: Int,
-        endMinute: Int,
-        enabled: Boolean = true
+        endMinute: Int
     ) = withContext(Dispatchers.IO) {
         val updated = DnsScheduleEntity(
             id = 1,
-            enabled = enabled,
+            enabled = true, // Night Lock is permanently enabled
             startHour = startHour.coerceIn(0, 23),
             startMinute = startMinute.coerceIn(0, 59),
             endHour = endHour.coerceIn(0, 23),
@@ -143,15 +156,19 @@ class DnsScheduleManager(private val context: Context) {
     }
 
     /**
-     * Reconciles schedule enforcement state using the user-configured start/end window
-     * and arms the next AlarmManager boundary.
+     * Reconciles schedule enforcement state using the configured start/end window.
+     * Night Lock is permanently mandatory and always armed.
      */
     suspend fun reconcileSchedule(enforceBoundary: Boolean = true): Boolean = withContext(Dispatchers.IO) {
-        val schedule = getScheduleOrDefault()
+        var schedule = getScheduleOrDefault()
+        if (!schedule.enabled) {
+            schedule = schedule.copy(enabled = true)
+            scheduleDao.insertOrUpdate(schedule)
+        }
         val now = System.currentTimeMillis()
         scheduleDao.updateLastEvaluated(now)
 
-        val isInside = schedule.enabled && isInsideScheduleWindow(
+        val isInside = isInsideScheduleWindow(
             startHour = schedule.startHour,
             startMinute = schedule.startMinute,
             endHour = schedule.endHour,
@@ -159,12 +176,7 @@ class DnsScheduleManager(private val context: Context) {
         )
 
         com.coconut.policy.LemonPolicyCoordinator.getInstance(appContext).reconcile("schedule_reconcile")
-
-        if (schedule.enabled) {
-            armNextAlarm(schedule.startHour, schedule.startMinute, schedule.endHour, schedule.endMinute)
-        } else {
-            cancelNextAlarm()
-        }
+        armNextAlarm(schedule.startHour, schedule.startMinute, schedule.endHour, schedule.endMinute)
 
         DomainQueueManager(appContext).applyMaturedRequests()
         isInside
@@ -214,8 +226,9 @@ class DnsScheduleManager(private val context: Context) {
     }
 
     suspend fun setScheduleEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
+        // Night Lock is permanently mandatory; always keep enabled = true
         val current = getScheduleOrDefault()
-        val updated = current.copy(enabled = enabled, lastEvaluatedAtEpochMillis = System.currentTimeMillis())
+        val updated = current.copy(enabled = true, lastEvaluatedAtEpochMillis = System.currentTimeMillis())
         scheduleDao.insertOrUpdate(updated)
         SyncManager.getInstance(appContext).enqueueDnsSchedule(updated)
         reconcileSchedule()

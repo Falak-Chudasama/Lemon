@@ -180,6 +180,8 @@ class SyncManager private constructor(context: Context) {
             put("secondary_upstream", JsonPrimitive(c.secondaryUpstream))
             put("custom_upstream_endpoint", JsonPrimitive(c.customUpstreamEndpoint))
             put("upstream_protocol", JsonPrimitive(c.upstreamProtocol))
+            put("safe_search_enabled", JsonPrimitive(c.safeSearchEnabled))
+            put("youtube_restricted_enabled", JsonPrimitive(c.youtubeRestrictedEnabled))
         }
     )
 
@@ -340,6 +342,8 @@ class SyncManager private constructor(context: Context) {
                 put("secondary_upstream", JsonPrimitive(c.secondaryUpstream))
                 put("custom_upstream_endpoint", JsonPrimitive(c.customUpstreamEndpoint))
                 put("upstream_protocol", JsonPrimitive(c.upstreamProtocol))
+                put("safe_search_enabled", JsonPrimitive(c.safeSearchEnabled))
+                put("youtube_restricted_enabled", JsonPrimitive(c.youtubeRestrictedEnabled))
             })
         }
         db.focusStateDao().get()?.let { f ->
@@ -496,6 +500,8 @@ class SyncManager private constructor(context: Context) {
                                     put("secondary_upstream", JsonPrimitive(c.secondaryUpstream))
                                     put("custom_upstream_endpoint", JsonPrimitive(c.customUpstreamEndpoint))
                                     put("upstream_protocol", JsonPrimitive(c.upstreamProtocol))
+                                    put("safe_search_enabled", JsonPrimitive(c.safeSearchEnabled))
+                                    put("youtube_restricted_enabled", JsonPrimitive(c.youtubeRestrictedEnabled))
                                 }),
                                 editedAtIso = nowIso,
                                 status = "pending"
@@ -694,12 +700,12 @@ class SyncManager private constructor(context: Context) {
             }
         }
 
-        // 4. DNS Schedule (editable window, default 23:00–06:00)
+        // 4. DNS Schedule (editable window, default 11:00 PM – 6:00 AM, Night Lock always mandatory)
         (snapshot["dns_schedule"] as? JsonObject)?.let { s ->
             db.dnsScheduleDao().insertOrUpdate(
                 DnsScheduleEntity(
                     id = 1,
-                    enabled = s.boolVal("enabled") ?: true,
+                    enabled = true,
                     startHour = s.intVal("start_hour") ?: 23,
                     startMinute = s.intVal("start_minute") ?: 0,
                     endHour = s.intVal("end_hour") ?: 6,
@@ -727,7 +733,9 @@ class SyncManager private constructor(context: Context) {
                     primaryUpstream = c.str("primary_upstream") ?: current.primaryUpstream,
                     secondaryUpstream = c.str("secondary_upstream") ?: current.secondaryUpstream,
                     customUpstreamEndpoint = c.str("custom_upstream_endpoint") ?: current.customUpstreamEndpoint,
-                    upstreamProtocol = c.str("upstream_protocol") ?: current.upstreamProtocol
+                    upstreamProtocol = c.str("upstream_protocol") ?: current.upstreamProtocol,
+                    safeSearchEnabled = c.boolVal("safe_search_enabled") ?: current.safeSearchEnabled,
+                    youtubeRestrictedEnabled = c.boolVal("youtube_restricted_enabled") ?: current.youtubeRestrictedEnabled
                 )
             )
         }

@@ -25,7 +25,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FocusStateEntity::class,
         OutboxOpEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -353,6 +353,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE dns_configuration ADD COLUMN safeSearchEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE dns_configuration ADD COLUMN youtubeRestrictedEnabled INTEGER NOT NULL DEFAULT 0")
+                // Night Lock is permanently mandatory
+                db.execSQL("UPDATE dns_schedule SET enabled = 1 WHERE id = 1")
+            }
+        }
+
         private fun seedDnsServersSql(db: SupportSQLiteDatabase, now: Long) {
             DnsServerDefaults.seedServers(now).forEach { s ->
                 db.execSQL(
@@ -385,7 +394,8 @@ abstract class AppDatabase : RoomDatabase() {
                     )
                         .addMigrations(
                             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+                            MIGRATION_7_8, MIGRATION_8_9
                         )
                         .addCallback(object : Callback() {
                             override fun onCreate(db: SupportSQLiteDatabase) {
@@ -401,8 +411,8 @@ abstract class AppDatabase : RoomDatabase() {
                                     VALUES (1, 1, 23, 0, 6, 0, 0)
                                 """.trimIndent())
                                 db.execSQL("""
-                                    INSERT OR IGNORE INTO dns_configuration (id, dnsEnabled, manualDnsEnabled, manualDnsConfirmed, blockThreats, blockAdultContent, blockAdsTrackers, autoUpdate, wifiOnly, dnsCacheEnabled, lastUpdateTimestamp, primaryUpstream, secondaryUpstream, customUpstreamEndpoint, upstreamProtocol)
-                                    VALUES (1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 'SYSTEM', '', '', 'SYSTEM')
+                                    INSERT OR IGNORE INTO dns_configuration (id, dnsEnabled, manualDnsEnabled, manualDnsConfirmed, blockThreats, blockAdultContent, blockAdsTrackers, autoUpdate, wifiOnly, dnsCacheEnabled, lastUpdateTimestamp, primaryUpstream, secondaryUpstream, customUpstreamEndpoint, upstreamProtocol, safeSearchEnabled, youtubeRestrictedEnabled)
+                                    VALUES (1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 'SYSTEM', '', '', 'SYSTEM', 0, 0)
                                 """.trimIndent())
                             }
                         })

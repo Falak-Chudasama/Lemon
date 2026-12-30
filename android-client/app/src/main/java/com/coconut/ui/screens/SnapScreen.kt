@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -46,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +57,7 @@ import com.coconut.data.DomainChangeOperation
 import com.coconut.ui.AppIconCache
 import com.coconut.ui.AppLoadingState
 import com.coconut.ui.MainViewModel
+import com.coconut.ui.SiteIconCache
 import com.coconut.ui.components.LemonIconWell
 import com.coconut.ui.components.LemonParityInputField
 import com.coconut.ui.components.LemonParityModalDialog
@@ -147,7 +148,7 @@ fun SnapScreen(viewModel: MainViewModel) {
             }
         }
 
-        // 2. Unified Cherry-Style 3-Cell Telemetry Bar
+        // 2. Clean 2-Cell Telemetry Bar (Apps | Sites — no 30d queue clutter)
         item {
             LemonTelemetryBar(
                 items = listOf(
@@ -166,13 +167,6 @@ fun SnapScreen(viewModel: MainViewModel) {
                         tint = p.telemetryRose,
                         wellBg = p.telemetryRoseBg,
                         onClick = { viewModel.setSelectedSnapSegment("Sites") }
-                    ),
-                    LemonTelemetryItem(
-                        icon = Icons.Rounded.HourglassEmpty,
-                        label = "30d queue",
-                        value = state.pendingDomainRequests.size.toString(),
-                        tint = p.telemetryEmerald,
-                        wellBg = p.telemetryEmeraldBg
                     )
                 )
             )
@@ -337,7 +331,10 @@ fun SnapScreen(viewModel: MainViewModel) {
                                         Image(
                                             bitmap = bmp,
                                             contentDescription = app.label,
-                                            modifier = Modifier.size(32.dp)
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(LemonParityShapes.tile)
                                         )
                                     } else {
                                         Text(
@@ -556,6 +553,14 @@ fun SnapScreen(viewModel: MainViewModel) {
                     } else {
                         filteredSites.forEachIndexed { idx, rule ->
                             val isBlock = rule.ruleType == "BLOCK"
+                            val faviconState = remember(rule.domain) {
+                                mutableStateOf(SiteIconCache.getCached(rule.domain))
+                            }
+                            LaunchedEffect(rule.domain) {
+                                if (faviconState.value == null) {
+                                    faviconState.value = SiteIconCache.loadIcon(context, rule.domain)
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -564,11 +569,31 @@ fun SnapScreen(viewModel: MainViewModel) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                LemonIconWell(
-                                    icon = if (isBlock) Icons.Rounded.Public else Icons.Rounded.CheckCircleOutline,
-                                    tint = if (isBlock) p.danger else p.positive,
-                                    background = if (isBlock) p.dangerSoft else p.positiveSoft
-                                )
+                                val fav = faviconState.value
+                                if (fav != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(LemonParityShapes.iconWell)
+                                            .background(p.inputBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            bitmap = fav,
+                                            contentDescription = rule.domain,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                        )
+                                    }
+                                } else {
+                                    LemonIconWell(
+                                        icon = if (isBlock) Icons.Rounded.Public else Icons.Rounded.CheckCircleOutline,
+                                        tint = if (isBlock) p.danger else p.positive,
+                                        background = if (isBlock) p.dangerSoft else p.positiveSoft
+                                    )
+                                }
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(3.dp)

@@ -223,6 +223,51 @@ object DnsPacketParser {
     }
 
     /**
+     * Constructs a RFC 1035 compliant NOERROR/NODATA response (used for AAAA suppression
+     * on SafeSearch-enforced domains so IPv6 cannot bypass IPv4 SafeSearch VIPs).
+     */
+    fun buildNoDataResponse(query: ParsedDnsQuery): ByteArray {
+        val out = ByteArrayOutputStream()
+        val header = ByteBuffer.allocate(12)
+        header.putShort(query.txId.toShort())
+        header.putShort(0x8180.toShort()) // QR=1, RD=1, RA=1, RCODE=0 (NOERROR)
+        header.putShort(1.toShort())
+        header.putShort(0.toShort())
+        header.putShort(0.toShort())
+        header.putShort(0.toShort())
+        out.write(header.array())
+        out.write(query.question.rawQuestionBytes)
+        return out.toByteArray()
+    }
+
+    /**
+     * Constructs a RFC 1035 compliant single A-record response pointing to a SafeSearch / Restricted VIP.
+     */
+    fun buildAddressResponse(query: ParsedDnsQuery, ipv4Bytes: ByteArray, ttlSeconds: Int = 60): ByteArray {
+        val out = ByteArrayOutputStream()
+        val header = ByteBuffer.allocate(12)
+        header.putShort(query.txId.toShort())
+        header.putShort(0x8180.toShort()) // NOERROR
+        header.putShort(1.toShort())      // QDCOUNT = 1
+        header.putShort(1.toShort())      // ANCOUNT = 1
+        header.putShort(0.toShort())
+        header.putShort(0.toShort())
+        out.write(header.array())
+        out.write(query.question.rawQuestionBytes)
+
+        // Answer: pointer to question name at offset 12 (0xC00C)
+        val ans = ByteBuffer.allocate(16)
+        ans.putShort(0xC00C.toShort())
+        ans.putShort(1.toShort())          // TYPE A
+        ans.putShort(1.toShort())          // CLASS IN
+        ans.putInt(ttlSeconds)             // TTL
+        ans.putShort(4.toShort())          // RDLENGTH
+        ans.put(ipv4Bytes)                 // IPv4 address
+        out.write(ans.array())
+        return out.toByteArray()
+    }
+
+    /**
      * Constructs a RFC 1035 compliant SERVFAIL response (RCODE=2).
      */
     fun buildServFailResponse(txId: Int, questionBytes: ByteArray): ByteArray {

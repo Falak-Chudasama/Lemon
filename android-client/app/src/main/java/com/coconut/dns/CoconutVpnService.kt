@@ -65,6 +65,8 @@ class CoconutVpnService : VpnService() {
     private val tcpSessions = ConcurrentHashMap<String, TcpDnsSession>()
     @Volatile private var currentDnsConfig: com.coconut.data.DnsConfigurationEntity? = null
     @Volatile private var activeServers: List<DnsServerEntity> = emptyList()
+    @Volatile private var effectiveSafeSearch: Boolean = false
+    @Volatile private var effectiveYoutubeRestricted: Boolean = false
     private val telemetryMap = ConcurrentHashMap<String, DnsServerTelemetry>()
     private val blockedCounter = AtomicLong(0L)
     private val allowedCounter = AtomicLong(0L)
@@ -189,6 +191,21 @@ class CoconutVpnService : VpnService() {
             }
         }
 
+        // Reactively track effective SafeSearch & YouTube Restricted (forced ON during Focus/Night/Quarantine)
+        serviceScope.launch {
+            val coordinator = LemonPolicyCoordinator.getInstance(applicationContext)
+            combine(
+                coordinator.effectiveSafeSearch,
+                coordinator.effectiveYoutubeRestricted
+            ) { ss, yt -> ss to yt }.collectLatest { (ss, yt) ->
+                if (ss != effectiveSafeSearch || yt != effectiveYoutubeRestricted) {
+                    effectiveSafeSearch = ss
+                    effectiveYoutubeRestricted = yt
+                    dnsCache.clear()
+                }
+            }
+        }
+
         registerPhysicalNetworkTracker()
     }
 
@@ -296,6 +313,33 @@ class CoconutVpnService : VpnService() {
                             outputStream.flush()
                         }
                     } else {
+                        // 1b. SafeSearch & YouTube Restricted enforcement (forced ON during Focus / Night Lock)
+                        val forcedIp = SafeSearchEnforcer.resolveForcedIpv4(
+                            query.question.qname,
+                            safeSearchEnabled = effectiveSafeSearch,
+                            youtubeRestrictedEnabled = effectiveYoutubeRestricted
+                        )
+                        if (forcedIp != null && (query.question.qtype == 1 || query.question.qtype == 28 || query.question.qtype == 65)) {
+                            val safePayload = if (query.question.qtype == 1) {
+                                DnsPacketParser.buildAddressResponse(query, forcedIp, ttlSeconds = 60)
+                            } else {
+                                DnsPacketParser.buildNoDataResponse(query)
+                            }
+                            val safePacket = DnsPacketParser.wrapInIpUdpPacket(
+                                dnsPayload = safePayload,
+                                srcIp = ipInfo.dstIp,
+                                dstIp = ipInfo.srcIp,
+                                srcPort = ipInfo.dstPort,
+                                dstPort = ipInfo.srcPort,
+                                isIpv6 = ipInfo.isIpv6
+                            )
+                            synchronized(outputStream) {
+                                outputStream.write(safePacket)
+                                outputStream.flush()
+                            }
+                            continue
+                        }
+
                         // ALLOWED: Check local DNS cache
                         val cachedDns = dnsCache.get(query.question.qname, query.question.qtype, query.txId)
                         if (cachedDns != null) {
@@ -496,10 +540,26 @@ class CoconutVpnService : VpnService() {
     ) {
         val decision = policyEngine.evaluate(query.question.qname)
         if (decision != PolicyDecision.ALLOW) {
+            _blockedQueryCount.value = blockedCounter.incrementAndGet()
             val nxDomain = DnsPacketParser.buildNxDomainResponse(query)
             sendTcpDnsResponse(nxDomain, ipInfo, session, outputStream)
             tcpSessions.remove(session.key)
         } else {
+            val forcedIp = SafeSearchEnforcer.resolveForcedIpv4(
+                query.question.qname,
+                safeSearchEnabled = effectiveSafeSearch,
+                youtubeRestrictedEnabled = effectiveYoutubeRestricted
+            )
+            if (forcedIp != null && (query.question.qtype == 1 || query.question.qtype == 28 || query.question.qtype == 65)) {
+                val safePayload = if (query.question.qtype == 1) {
+                    DnsPacketParser.buildAddressResponse(query, forcedIp, ttlSeconds = 60)
+                } else {
+                    DnsPacketParser.buildNoDataResponse(query)
+                }
+                sendTcpDnsResponse(safePayload, ipInfo, session, outputStream)
+                tcpSessions.remove(session.key)
+                return
+            }
             val cached = dnsCache.get(query.question.qname, query.question.qtype, query.txId)
             if (cached != null) {
                 sendTcpDnsResponse(cached, ipInfo, session, outputStream)

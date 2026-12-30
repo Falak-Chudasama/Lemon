@@ -282,7 +282,9 @@ class CoconutRepository(context: Context) {
         blockAdultContent: Boolean? = null,
         blockAdsTrackers: Boolean? = null,
         autoUpdate: Boolean? = null,
-        wifiOnly: Boolean? = null
+        wifiOnly: Boolean? = null,
+        safeSearchEnabled: Boolean? = null,
+        youtubeRestrictedEnabled: Boolean? = null
     ) = withContext(Dispatchers.IO) {
         val current = dnsConfigDao.getConfiguration() ?: DnsConfigurationEntity()
         val updated = current.copy(
@@ -290,10 +292,13 @@ class CoconutRepository(context: Context) {
             blockAdultContent = blockAdultContent ?: current.blockAdultContent,
             blockAdsTrackers = blockAdsTrackers ?: current.blockAdsTrackers,
             autoUpdate = autoUpdate ?: current.autoUpdate,
-            wifiOnly = wifiOnly ?: current.wifiOnly
+            wifiOnly = wifiOnly ?: current.wifiOnly,
+            safeSearchEnabled = safeSearchEnabled ?: current.safeSearchEnabled,
+            youtubeRestrictedEnabled = youtubeRestrictedEnabled ?: current.youtubeRestrictedEnabled
         )
         dnsConfigDao.insertOrUpdate(updated)
         syncManager.enqueueDnsConfig(updated)
+        com.coconut.policy.LemonPolicyCoordinator.getInstance(appContext).reconcile("dns_config_updated")
     }
 
     suspend fun updateUpstreamConfiguration(
