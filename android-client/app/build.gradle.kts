@@ -23,8 +23,8 @@ android {
         applicationId = "com.coconut"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.5.0"
+        versionCode = 9
+        versionName = "2.5.1"
         manifestPlaceholders["appLabel"] = "Lemon"
     }
 
