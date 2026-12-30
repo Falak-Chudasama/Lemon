@@ -9,29 +9,31 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,12 +57,17 @@ import com.coconut.data.DomainChangeOperation
 import com.coconut.ui.AppIconCache
 import com.coconut.ui.AppLoadingState
 import com.coconut.ui.MainViewModel
+import com.coconut.ui.components.LemonIconWell
 import com.coconut.ui.components.LemonParityInputField
 import com.coconut.ui.components.LemonParityModalDialog
 import com.coconut.ui.components.LemonParitySegmentedPills
+import com.coconut.ui.components.LemonPillButton
+import com.coconut.ui.components.LemonPillVariant
+import com.coconut.ui.components.LemonTelemetryBar
+import com.coconut.ui.components.LemonTelemetryItem
+import com.coconut.ui.components.LemonToggle
 import com.coconut.ui.components.ModalCloseButton
 import com.coconut.ui.components.MonoTag
-import com.coconut.ui.components.TelemetryWell
 import com.coconut.ui.theme.AzeretMono
 import com.coconut.ui.theme.CherryHostGrotesk
 import com.coconut.ui.theme.LemonPageTitleStyle
@@ -68,6 +76,7 @@ import com.coconut.ui.theme.LocalLemonPalette
 import com.coconut.ui.theme.lemonCard
 import java.util.concurrent.TimeUnit
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SnapScreen(viewModel: MainViewModel) {
     val state by viewModel.state.collectAsState()
@@ -119,49 +128,57 @@ fun SnapScreen(viewModel: MainViewModel) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Page Header (Azeret Mono)
+        // 1. Clean Header (matches Cherry TodayScreen)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("Snap", style = LemonPageTitleStyle.copy(color = p.textPrimary))
-                    Text(
-                        text = "APP + SITE INTERCEPTION",
-                        fontFamily = AzeretMono,
-                        fontSize = 10.sp,
-                        letterSpacing = 0.5.sp,
-                        color = p.textMuted
-                    )
-                }
-                MonoTag(
-                    text = if (state.isAccessibilityGranted) "HOOK ON" else "HOOK OFF",
-                    color = if (state.isAccessibilityGranted) p.positive else p.danger,
-                    background = if (state.isAccessibilityGranted) p.positiveSoft else p.dangerSoft,
-                    modifier = Modifier.clickable {
-                        if (!state.isAccessibilityGranted) {
-                            runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                        }
-                    }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Snap", style = LemonPageTitleStyle.copy(color = p.textPrimary))
+                Text(
+                    text = if (state.isAccessibilityGranted) {
+                        "Apps & websites blocked instantly"
+                    } else {
+                        "Accessibility off · tap below to enable app blocking"
+                    },
+                    fontFamily = CherryHostGrotesk,
+                    fontSize = 12.5.sp,
+                    color = if (state.isAccessibilityGranted) p.textMuted else p.danger,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        // Unified Telemetry Strip
+        // 2. Unified Cherry-Style 3-Cell Telemetry Bar
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TelemetryWell("APPS", snappedPkgSet.size.toString(), p.accentText, Modifier.weight(1f))
-                TelemetryWell("SITES", blockedSites.size.toString(), p.danger, Modifier.weight(1f))
-                TelemetryWell("30D QUEUE", state.pendingDomainRequests.size.toString(), p.info, Modifier.weight(1f))
-            }
+            LemonTelemetryBar(
+                items = listOf(
+                    LemonTelemetryItem(
+                        icon = Icons.Rounded.Apps,
+                        label = "Apps",
+                        value = snappedPkgSet.size.toString(),
+                        tint = p.telemetryAmber,
+                        wellBg = p.telemetryAmberBg,
+                        onClick = { viewModel.setSelectedSnapSegment("Apps") }
+                    ),
+                    LemonTelemetryItem(
+                        icon = Icons.Rounded.Public,
+                        label = "Sites",
+                        value = blockedSites.size.toString(),
+                        tint = p.telemetryRose,
+                        wellBg = p.telemetryRoseBg,
+                        onClick = { viewModel.setSelectedSnapSegment("Sites") }
+                    ),
+                    LemonTelemetryItem(
+                        icon = Icons.Rounded.HourglassEmpty,
+                        label = "30d queue",
+                        value = state.pendingDomainRequests.size.toString(),
+                        tint = p.telemetryEmerald,
+                        wellBg = p.telemetryEmeraldBg
+                    )
+                )
+            )
         }
 
-        // Primary Segment Toggle: Apps | Sites
+        // 3. Cherry Sliding Segmented Control: Apps | Sites
         item {
             LemonParitySegmentedPills(
                 options = listOf("Apps", "Sites"),
@@ -178,30 +195,38 @@ fun SnapScreen(viewModel: MainViewModel) {
                             .fillMaxWidth()
                             .clip(LemonParityShapes.card)
                             .background(p.dangerSoft)
-                            .border(1.dp, p.danger.copy(alpha = 0.35f), LemonParityShapes.card)
-                            .clickable {
-                                runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                            }
-                            .padding(14.dp),
+                            .border(1.dp, p.danger.copy(alpha = 0.28f), LemonParityShapes.card)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Accessibility service inactive",
+                                text = "Accessibility permission needed",
                                 fontFamily = CherryHostGrotesk,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = p.textPrimary
+                                color = p.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Enable Lemon Snap in Settings to intercept snapped apps.",
+                                text = "Turn on Lemon under Installed apps.",
                                 fontFamily = CherryHostGrotesk,
                                 fontSize = 12.sp,
-                                color = p.textSecondary
+                                color = p.textSecondary,
+                                maxLines = 2
                             )
                         }
-                        MonoTag("ENABLE", p.danger, p.surface)
+                        Spacer(Modifier.width(12.dp))
+                        LemonPillButton(
+                            text = "Open",
+                            onClick = {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                            },
+                            variant = LemonPillVariant.DESTRUCTIVE,
+                            compact = true
+                        )
                     }
                 }
             }
@@ -214,21 +239,34 @@ fun SnapScreen(viewModel: MainViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .lemonCard(p)
-                            .padding(14.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(Icons.Rounded.HourglassTop, null, tint = p.accentText, modifier = Modifier.size(18.dp))
+                            LemonIconWell(Icons.Rounded.HourglassTop, p.accentText, p.accentSoft)
                             Column {
-                                Text("Quarantine Active", fontFamily = CherryHostGrotesk, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
-                                Text("${state.quarantinedPackages.size} apps locked", fontFamily = CherryHostGrotesk, fontSize = 12.sp, color = p.textMuted)
+                                Text(
+                                    text = "Quarantine active",
+                                    fontFamily = CherryHostGrotesk,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = p.textPrimary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "${state.quarantinedPackages.size} apps locked",
+                                    fontFamily = CherryHostGrotesk,
+                                    fontSize = 12.sp,
+                                    color = p.textMuted
+                                )
                             }
                         }
-                        MonoTag("%02d:%02d".format(m, s), p.onAccent, p.accent)
+                        MonoTag("%02d:%02d".format(m, s), p.onAccent, p.accent, useMono = true)
                     }
                 }
             }
@@ -238,7 +276,9 @@ fun SnapScreen(viewModel: MainViewModel) {
                     LemonParityInputField(
                         value = state.searchQuery,
                         onValueChange = { viewModel.setSearchQuery(it) },
-                        placeholder = "Search installed apps..."
+                        placeholder = "Search installed apps…",
+                        leadingIcon = Icons.Rounded.Search,
+                        showClearButton = true
                     )
                     LemonParitySegmentedPills(
                         options = listOf("All", "Snapped", "Active"),
@@ -256,33 +296,32 @@ fun SnapScreen(viewModel: MainViewModel) {
                 ) {
                     if (state.appLoadingState == AppLoadingState.INITIAL_LOADING || state.appLoadingState == AppLoadingState.LOADING) {
                         Text(
-                            text = "Scanning installed packages...",
-                            fontFamily = AzeretMono,
-                            fontSize = 11.5.sp,
+                            text = "Scanning installed apps…",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 13.5.sp,
                             color = p.textMuted,
-                            modifier = Modifier.padding(18.dp)
+                            modifier = Modifier.padding(20.dp)
                         )
                     } else if (filteredApps.isEmpty()) {
                         Text(
-                            text = "No matching apps found.",
+                            text = "No matching apps found",
                             fontFamily = CherryHostGrotesk,
-                            fontSize = 13.sp,
+                            fontSize = 13.5.sp,
                             color = p.textMuted,
-                            modifier = Modifier.padding(18.dp)
+                            modifier = Modifier.padding(20.dp)
                         )
                     } else {
                         filteredApps.forEachIndexed { idx, app ->
                             val isSnapped = app.packageName in snappedPkgSet
-                            val iconBitmap = remember(app.packageName) {
-                                mutableStateOf<ImageBitmap?>(null)
-                            }
+                            val iconBitmap = remember(app.packageName) { mutableStateOf<ImageBitmap?>(null) }
                             LaunchedEffect(app.packageName) {
                                 iconBitmap.value = AppIconCache.loadIcon(context, app.packageName)
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .heightIn(min = 60.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -303,9 +342,9 @@ fun SnapScreen(viewModel: MainViewModel) {
                                     } else {
                                         Text(
                                             text = app.label.take(1).uppercase(),
-                                            fontFamily = AzeretMono,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = CherryHostGrotesk,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = p.textMuted
                                         )
                                     }
@@ -323,177 +362,151 @@ fun SnapScreen(viewModel: MainViewModel) {
                                     )
                                     Text(
                                         text = app.packageName,
-                                        fontFamily = AzeretMono,
-                                        fontSize = 9.5.sp,
+                                        fontFamily = CherryHostGrotesk,
+                                        fontSize = 11.5.sp,
                                         color = p.textMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
-                                Box(
-                                    modifier = Modifier
-                                        .clip(LemonParityShapes.pill)
-                                        .background(if (isSnapped) p.dangerSoft else p.iconButtonBg)
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (isSnapped) p.danger.copy(alpha = 0.35f) else p.border,
-                                            shape = LemonParityShapes.pill
-                                        )
-                                        .clickable {
+                                LemonPillButton(
+                                    text = if (isSnapped) "Snapped" else "Snap",
+                                    onClick = {
+                                        if (activity != null) {
                                             if (isSnapped) {
-                                                if (activity != null) viewModel.requestUnsnap(activity, app.packageName, app.label)
+                                                viewModel.requestUnsnap(activity, app.packageName, app.label)
                                             } else {
-                                                if (activity != null) viewModel.startSnapProcess(activity, app)
+                                                viewModel.startSnapProcess(activity, app)
                                             }
                                         }
-                                        .padding(horizontal = 13.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = if (isSnapped) "Snapped" else "Snap",
-                                        fontFamily = CherryHostGrotesk,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isSnapped) p.danger else p.textPrimary
-                                    )
-                                }
+                                    },
+                                    variant = if (isSnapped) LemonPillVariant.DESTRUCTIVE else LemonPillVariant.SECONDARY,
+                                    compact = true
+                                )
                             }
                             if (idx < filteredApps.lastIndex) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 14.dp), thickness = 1.dp, color = p.border)
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 66.dp, end = 16.dp),
+                                    thickness = 1.dp,
+                                    color = p.border
+                                )
                             }
                         }
                     }
                 }
             }
         } else {
-            // --- SITES SEGMENT (DNS-ONLY NXDOMAIN SNAPPING) ---
+            // --- SITES TAB (DNS-ONLY, modeled on Cherry's RemindersScreen capture card) ---
             item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .lemonCard(p)
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Rounded.Public, null, tint = p.accentText, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Snap a Site (DNS NXDOMAIN)",
-                                fontFamily = CherryHostGrotesk,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = p.textPrimary
-                            )
-                        }
-                        Text(
-                            text = if (bulkMode) "Single" else "Bulk",
-                            fontFamily = AzeretMono,
-                            fontSize = 10.5.sp,
-                            color = p.accentText,
-                            modifier = Modifier.clickable { bulkMode = !bulkMode }
-                        )
-                    }
-
                     LemonParityInputField(
                         value = siteInput,
                         onValueChange = { siteInput = it },
-                        placeholder = if (bulkMode) "One domain per line\ninstagram.com\nreddit.com" else "example.com",
+                        placeholder = if (bulkMode) "One domain per line\nreddit.com\ntwitter.com" else "Enter site (e.g. reddit.com)",
                         singleLine = !bulkMode,
                         minLines = if (bulkMode) 3 else 1,
-                        mono = true
+                        mono = true,
+                        leadingIcon = Icons.Rounded.Public,
+                        showClearButton = !bulkMode
                     )
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Blocks root + all subdomains via local DNS",
+                            text = if (bulkMode) "Single entry" else "Add multiple",
                             fontFamily = CherryHostGrotesk,
-                            fontSize = 11.5.sp,
-                            color = p.textMuted
-                        )
-                        Row(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = p.textSecondary,
                             modifier = Modifier
                                 .clip(LemonParityShapes.pill)
-                                .background(p.accent)
-                                .clickable {
-                                    val raw = siteInput.trim()
-                                    if (raw.isNotEmpty()) {
-                                        if (bulkMode) {
-                                            viewModel.addBulkDomains(raw, state.selectedRuleTab)
-                                            siteInput = ""
-                                        } else if (activity != null) {
-                                            if (state.selectedRuleTab == "BLOCK") {
-                                                viewModel.requestAddBlocklistDomain(activity, raw)
-                                            } else {
-                                                viewModel.requestAddAllowlistDomain(activity, raw)
-                                            }
-                                            siteInput = ""
+                                .background(p.iconButtonBg)
+                                .clickable { bulkMode = !bulkMode }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                        LemonPillButton(
+                            text = if (state.selectedRuleTab == "BLOCK") "Block site" else "Allow site",
+                            onClick = {
+                                val raw = siteInput.trim()
+                                if (raw.isNotEmpty()) {
+                                    if (bulkMode) {
+                                        viewModel.addBulkDomains(raw, state.selectedRuleTab)
+                                        siteInput = ""
+                                    } else if (activity != null) {
+                                        if (state.selectedRuleTab == "BLOCK") {
+                                            viewModel.requestAddBlocklistDomain(activity, raw)
+                                        } else {
+                                            viewModel.requestAddAllowlistDomain(activity, raw)
                                         }
+                                        siteInput = ""
                                     }
                                 }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Rounded.Add, null, tint = p.onAccent, modifier = Modifier.size(15.dp))
-                            Text(
-                                text = if (state.selectedRuleTab == "BLOCK") "Snap Site" else "Queue Allow",
-                                fontFamily = CherryHostGrotesk,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = p.onAccent
-                            )
-                        }
+                            },
+                            variant = LemonPillVariant.PRIMARY,
+                            icon = Icons.Rounded.Add,
+                            enabled = siteInput.isNotBlank(),
+                            compact = true
+                        )
                     }
                 }
             }
 
-            // Pending 30-day unlock requests
             if (state.pendingDomainRequests.isNotEmpty()) {
                 item {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .lemonCard(p)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "PENDING 30-DAY REQUESTS",
-                            fontFamily = AzeretMono,
-                            fontSize = 10.sp,
+                            text = "Pending 30-day changes",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = p.warning
                         )
                         state.pendingDomainRequests.forEachIndexed { idx, req ->
                             val remMs = (req.effectiveAtEpochMillis - System.currentTimeMillis()).coerceAtLeast(0L)
                             val remDays = TimeUnit.MILLISECONDS.toDays(remMs)
-                            val opLbl = if (req.operation == DomainChangeOperation.REMOVE_BLOCK) "UNSNAP" else "ALLOW"
+                            val opLbl = if (req.operation == DomainChangeOperation.REMOVE_BLOCK) "Unblock" else "Allow"
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(req.normalizedDomain, fontFamily = AzeretMono, fontSize = 12.sp, color = p.textPrimary)
-                                    Text("$opLbl · ${remDays}d left", fontFamily = AzeretMono, fontSize = 10.sp, color = p.textMuted)
+                                    Text(
+                                        text = req.normalizedDomain,
+                                        fontFamily = AzeretMono,
+                                        fontSize = 12.sp,
+                                        color = p.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$opLbl in ${remDays}d",
+                                        fontFamily = CherryHostGrotesk,
+                                        fontSize = 12.sp,
+                                        color = p.textMuted
+                                    )
                                 }
-                                MonoTag(
-                                    text = "CANCEL",
-                                    color = p.danger,
-                                    background = p.dangerSoft,
-                                    modifier = Modifier.clickable { viewModel.cancelPendingRequest(req.id) }
+                                Spacer(Modifier.width(8.dp))
+                                LemonPillButton(
+                                    text = "Cancel",
+                                    onClick = { viewModel.cancelPendingRequest(req.id) },
+                                    variant = LemonPillVariant.DESTRUCTIVE,
+                                    compact = true
                                 )
                             }
                             if (idx < state.pendingDomainRequests.lastIndex) {
@@ -507,18 +520,22 @@ fun SnapScreen(viewModel: MainViewModel) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LemonParitySegmentedPills(
-                        options = listOf("Blocked (${blockedSites.size})", "Allowed (${allowedSites.size})"),
-                        selected = if (state.selectedRuleTab == "BLOCK") "Blocked (${blockedSites.size})" else "Allowed (${allowedSites.size})",
+                        options = listOf("Blocked", "Allowed"),
+                        selected = if (state.selectedRuleTab == "BLOCK") "Blocked" else "Allowed",
                         onSelect = { sel ->
-                            viewModel.setSelectedRuleTab(if (sel.startsWith("Blocked")) "BLOCK" else "ALLOW")
+                            viewModel.setSelectedRuleTab(if (sel == "Blocked") "BLOCK" else "ALLOW")
                         }
                     )
-                    LemonParityInputField(
-                        value = state.domainFilterQuery,
-                        onValueChange = { viewModel.setDomainFilterQuery(it) },
-                        placeholder = "Filter domains...",
-                        mono = true
-                    )
+                    if (activeSiteList.size > 4) {
+                        LemonParityInputField(
+                            value = state.domainFilterQuery,
+                            onValueChange = { viewModel.setDomainFilterQuery(it) },
+                            placeholder = "Filter sites…",
+                            leadingIcon = Icons.Rounded.Search,
+                            showClearButton = true,
+                            mono = true
+                        )
+                    }
                 }
             }
 
@@ -530,64 +547,84 @@ fun SnapScreen(viewModel: MainViewModel) {
                 ) {
                     if (filteredSites.isEmpty()) {
                         Text(
-                            text = if (state.selectedRuleTab == "BLOCK") "No snapped sites yet. Enter a domain above." else "No allowlisted domains.",
+                            text = if (state.selectedRuleTab == "BLOCK") "No blocked sites yet" else "No allowlisted sites yet",
                             fontFamily = CherryHostGrotesk,
-                            fontSize = 13.sp,
+                            fontSize = 13.5.sp,
                             color = p.textMuted,
-                            modifier = Modifier.padding(18.dp)
+                            modifier = Modifier.padding(20.dp)
                         )
                     } else {
                         filteredSites.forEachIndexed { idx, rule ->
+                            val isBlock = rule.ruleType == "BLOCK"
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .heightIn(min = 58.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                LemonIconWell(
+                                    icon = if (isBlock) Icons.Rounded.Public else Icons.Rounded.CheckCircleOutline,
+                                    tint = if (isBlock) p.danger else p.positive,
+                                    background = if (isBlock) p.dangerSoft else p.positiveSoft
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
                                     Text(
                                         text = rule.domain,
                                         fontFamily = AzeretMono,
-                                        fontSize = 12.5.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
-                                        color = p.textPrimary,
+                                        color = if (rule.isEnabled) p.textPrimary else p.textMuted,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    MonoTag(
-                                        text = if (rule.ruleType == "BLOCK") "NXDOMAIN" else "ALLOW",
-                                        color = if (rule.ruleType == "BLOCK") p.danger else p.positive,
-                                        background = if (rule.ruleType == "BLOCK") p.dangerSoft else p.positiveSoft
-                                    )
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = if (isBlock) "Blocked via DNS" else "Always allowed",
+                                            fontFamily = CherryHostGrotesk,
+                                            fontSize = 11.5.sp,
+                                            color = p.textMuted
+                                        )
+                                    }
                                 }
-                                Switch(
+                                LemonToggle(
                                     checked = rule.isEnabled,
-                                    onCheckedChange = { viewModel.toggleDomainRule(rule) },
-                                    colors = SwitchDefaults.colors(
-                                        checkedTrackColor = p.accent,
-                                        checkedThumbColor = p.onAccent
-                                    )
+                                    onCheckedChange = { viewModel.toggleDomainRule(rule) }
                                 )
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Remove rule",
-                                    tint = p.textMuted,
+                                Box(
                                     modifier = Modifier
-                                        .size(20.dp)
-                                        .clickable {
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(role = Role.Button) {
                                             if (activity != null) {
-                                                if (rule.ruleType == "BLOCK") {
+                                                if (isBlock) {
                                                     viewModel.requestRemoveBlocklistDomain(activity, rule.domain)
                                                 } else {
                                                     viewModel.requestRemoveAllowlistDomain(activity, rule.domain)
                                                 }
                                             }
-                                        }
-                                )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Remove",
+                                        tint = p.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                             if (idx < filteredSites.lastIndex) {
-                                HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = p.border)
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                                    thickness = 1.dp,
+                                    color = p.border
+                                )
                             }
                         }
                     }
@@ -596,7 +633,7 @@ fun SnapScreen(viewModel: MainViewModel) {
         }
     }
 
-    // Two-step Snap Confirmation Dialog (exact existing safety invariant, Cherry-styled!)
+    // Two-step Snap Confirmation Dialog (Cherry-styled)
     state.pendingSnapApp?.let { pendingApp ->
         LemonParityModalDialog(onDismiss = { viewModel.cancelSnapConfirmation() }) {
             Row(
@@ -604,12 +641,18 @@ fun SnapScreen(viewModel: MainViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Confirm Snap", fontFamily = AzeretMono, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
+                Text(
+                    text = "Confirm Snap",
+                    fontFamily = CherryHostGrotesk,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.textPrimary
+                )
                 ModalCloseButton(onClick = { viewModel.cancelSnapConfirmation() })
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Type exact uppercase SNAP to lock interception on ${pendingApp.label}. It will be backed up to your Lemon server.",
+                text = "Type uppercase SNAP to lock ${pendingApp.label}. It will also sync to your Lemon server.",
                 fontFamily = CherryHostGrotesk,
                 fontSize = 13.5.sp,
                 color = p.textSecondary
@@ -621,39 +664,23 @@ fun SnapScreen(viewModel: MainViewModel) {
                 placeholder = "SNAP",
                 mono = true
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(LemonParityShapes.pill)
-                        .background(p.iconButtonBg)
-                        .clickable { viewModel.cancelSnapConfirmation() }
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Cancel", fontFamily = CherryHostGrotesk, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(LemonParityShapes.pill)
-                        .background(p.accent)
-                        .clickable { viewModel.commitSnap() }
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Lock Snap",
-                        fontFamily = CherryHostGrotesk,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = p.onAccent
-                    )
-                }
+                LemonPillButton(
+                    text = "Cancel",
+                    onClick = { viewModel.cancelSnapConfirmation() },
+                    variant = LemonPillVariant.SECONDARY,
+                    modifier = Modifier.weight(1f)
+                )
+                LemonPillButton(
+                    text = "Lock Snap",
+                    onClick = { viewModel.commitSnap() },
+                    variant = LemonPillVariant.PRIMARY,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }

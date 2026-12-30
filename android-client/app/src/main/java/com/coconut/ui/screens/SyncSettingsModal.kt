@@ -25,14 +25,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,12 +50,16 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.coconut.ui.AppThemeMode
 import com.coconut.ui.components.LemonParityInputField
 import com.coconut.ui.components.LemonParityModalDialog
 import com.coconut.ui.components.LemonParitySegmentedPills
+import com.coconut.ui.components.LemonPillButton
+import com.coconut.ui.components.LemonPillVariant
+import com.coconut.ui.components.LemonToggle
 import com.coconut.ui.components.ModalCloseButton
 import com.coconut.ui.components.ReliabilityRow
 import com.coconut.ui.theme.AzeretMono
@@ -121,7 +127,7 @@ fun SyncSettingsModal(
         ) {
             Text(
                 text = "Settings",
-                fontFamily = AzeretMono,
+                fontFamily = CherryHostGrotesk,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = p.textPrimary
@@ -129,23 +135,23 @@ fun SyncSettingsModal(
             ModalCloseButton(onClick = onDismiss)
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "TAILSCALE SYNC NODE",
-                fontFamily = AzeretMono,
-                fontSize = 10.5.sp,
+                text = "Sync server",
+                fontFamily = CherryHostGrotesk,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = p.textMuted
             )
             Text(
                 text = if (editingUrl) "Cancel" else "Edit",
                 fontFamily = CherryHostGrotesk,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = p.accentText,
                 modifier = Modifier.clickable { editingUrl = !editingUrl }
@@ -160,24 +166,15 @@ fun SyncSettingsModal(
                 mono = true
             )
             Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(p.accent)
-                    .clickable {
-                        onSaveServerUrl(urlDraft.trim())
-                        editingUrl = false
-                    }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            ) {
-                Text(
-                    text = "Save URL",
-                    fontFamily = CherryHostGrotesk,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = p.onAccent
-                )
-            }
+            LemonPillButton(
+                text = "Save URL",
+                onClick = {
+                    onSaveServerUrl(urlDraft.trim())
+                    editingUrl = false
+                },
+                variant = LemonPillVariant.PRIMARY,
+                compact = true
+            )
         } else {
             Box(
                 modifier = Modifier
@@ -191,69 +188,38 @@ fun SyncSettingsModal(
                     text = serverUrl,
                     fontFamily = AzeretMono,
                     fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
                     color = p.textPrimary,
-                    maxLines = 2
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(if (copiedUrl) p.positiveSoft else p.iconButtonBg)
-                    .clickable {
-                        clipboard.setText(AnnotatedString(serverUrl))
-                        copiedUrl = true
-                    }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = if (copiedUrl) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                    contentDescription = "Copy URL",
-                    tint = if (copiedUrl) p.positive else p.textSecondary,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = if (copiedUrl) "Copied" else "Copy",
-                    fontFamily = CherryHostGrotesk,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (copiedUrl) p.positive else p.textPrimary
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(p.iconButtonBg)
-                    .clickable(enabled = !isSyncing, onClick = onFullBackup)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CloudUpload,
-                    contentDescription = "Backup",
-                    tint = p.textSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = "Backup",
-                    fontFamily = CherryHostGrotesk,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = p.textPrimary
-                )
-            }
-
+            LemonPillButton(
+                text = if (copiedUrl) "Copied" else "Copy",
+                onClick = {
+                    clipboard.setText(AnnotatedString(serverUrl))
+                    copiedUrl = true
+                },
+                variant = LemonPillVariant.SECONDARY,
+                icon = if (copiedUrl) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                compact = true
+            )
+            LemonPillButton(
+                text = "Backup",
+                onClick = onFullBackup,
+                variant = LemonPillVariant.SECONDARY,
+                icon = Icons.Rounded.CloudUpload,
+                enabled = !isSyncing,
+                compact = true
+            )
             Spacer(Modifier.weight(1f))
             Row(
                 modifier = Modifier
@@ -277,41 +243,35 @@ fun SyncSettingsModal(
                     fontFamily = CherryHostGrotesk,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = p.onAccent
+                    color = p.onAccent,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
 
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = lastSyncStatus,
-                fontFamily = AzeretMono,
-                fontSize = 10.5.sp,
-                color = if (syncConnected) p.positive else p.textMuted
-            )
-            if (pendingOutboxCount > 0) {
-                Text(
-                    text = "· $pendingOutboxCount queued",
-                    fontFamily = AzeretMono,
-                    fontSize = 10.5.sp,
-                    color = p.accentText
-                )
-            }
-        }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
-            text = "node:$clientId · Android allows 1 VPN at a time; connect Tailscale briefly to sync.",
+            text = buildString {
+                append(lastSyncStatus)
+                if (pendingOutboxCount > 0) append(" · $pendingOutboxCount queued")
+            },
+            fontFamily = CherryHostGrotesk,
+            fontSize = 12.sp,
+            color = if (syncConnected) p.positive else p.textMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Connect Tailscale briefly to sync. Device: $clientId",
             fontFamily = CherryHostGrotesk,
             fontSize = 11.5.sp,
-            color = p.textMuted
+            color = p.textMuted,
+            maxLines = 2
         )
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         HorizontalDivider(thickness = 1.dp, color = p.border)
         Spacer(Modifier.height(12.dp))
 
@@ -327,21 +287,18 @@ fun SyncSettingsModal(
                 fontWeight = FontWeight.Medium,
                 color = p.textPrimary
             )
-            Switch(
+            LemonToggle(
                 checked = appLockEnabled,
-                onCheckedChange = onToggleAppLock,
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = p.accent,
-                    checkedThumbColor = p.onAccent
-                )
+                onCheckedChange = onToggleAppLock
             )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
-            text = "THEME",
-            fontFamily = AzeretMono,
-            fontSize = 10.5.sp,
+            text = "Theme",
+            fontFamily = CherryHostGrotesk,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
             color = p.textMuted
         )
         Spacer(Modifier.height(6.dp))
@@ -363,29 +320,30 @@ fun SyncSettingsModal(
             }
         )
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Text(
-            text = "RELIABILITY",
-            fontFamily = AzeretMono,
-            fontSize = 10.5.sp,
+            text = "Reliability",
+            fontFamily = CherryHostGrotesk,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
             color = p.textMuted
         )
         Spacer(Modifier.height(6.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(p.inputBg)
         ) {
-            ReliabilityRow("Accessibility snap", accessibilityOk) {
+            ReliabilityRow("Accessibility snap", accessibilityOk, icon = Icons.Rounded.AccessibilityNew) {
                 runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             }
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), thickness = 1.dp, color = p.border)
-            ReliabilityRow("Local DNS VPN slot", vpnPreparedOk) {
+            HorizontalDivider(modifier = Modifier.padding(start = 62.dp, end = 16.dp), thickness = 1.dp, color = p.border)
+            ReliabilityRow("Local DNS VPN", vpnPreparedOk, icon = Icons.Rounded.VpnKey) {
                 runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
             }
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), thickness = 1.dp, color = p.border)
-            ReliabilityRow("Exact alarms", exactAlarmOk) {
+            HorizontalDivider(modifier = Modifier.padding(start = 62.dp, end = 16.dp), thickness = 1.dp, color = p.border)
+            ReliabilityRow("Exact alarms", exactAlarmOk, icon = Icons.Rounded.Alarm) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     runCatching {
                         context.startActivity(
@@ -396,8 +354,8 @@ fun SyncSettingsModal(
                     }
                 }
             }
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), thickness = 1.dp, color = p.border)
-            ReliabilityRow("Battery unrestricted", batteryUnrestricted) {
+            HorizontalDivider(modifier = Modifier.padding(start = 62.dp, end = 16.dp), thickness = 1.dp, color = p.border)
+            ReliabilityRow("Battery unrestricted", batteryUnrestricted, icon = Icons.Rounded.BatteryChargingFull) {
                 runCatching {
                     context.startActivity(
                         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {

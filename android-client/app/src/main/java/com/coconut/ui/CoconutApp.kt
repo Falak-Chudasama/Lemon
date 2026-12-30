@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -67,6 +66,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -109,7 +110,6 @@ fun CoconutApp(viewModel: MainViewModel) {
         }
     }
 
-    // Cherry-parity Lock Screen Gate
     if (state.isAppLockEnabled && !state.isSessionUnlocked) {
         LemonLockScreen(
             viewModel = viewModel,
@@ -138,7 +138,7 @@ fun CoconutApp(viewModel: MainViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Left: Logo + Azeret Mono "Lemon" wordmark + 7dp live Tailscale sync dot
+                    // Left: Logo + Azeret Mono wordmark + 7dp live Tailscale sync status dot
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -152,7 +152,8 @@ fun CoconutApp(viewModel: MainViewModel) {
                         Text(
                             text = "Lemon",
                             style = LemonWordmarkStyle.copy(color = p.textPrimary),
-                            modifier = Modifier.offset(y = 0.5.dp)
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Box(
                             modifier = Modifier
@@ -247,34 +248,37 @@ fun CoconutApp(viewModel: MainViewModel) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         LemonMainTab.entries.forEachIndexed { idx, tab ->
                             val selected = activeTab == tab
                             Column(
                                 modifier = Modifier
+                                    .weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
                                         scope.launch { pagerState.animateScrollToPage(idx) }
                                     }
-                                    .padding(horizontal = 22.dp, vertical = 6.dp),
+                                    .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
                                     imageVector = tab.icon,
                                     contentDescription = tab.label,
                                     tint = if (selected) p.accentText else p.textMuted,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                                 Text(
                                     text = tab.label,
                                     fontFamily = CherryHostGrotesk,
                                     fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) p.textPrimary else p.textMuted
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) p.textPrimary else p.textMuted,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -297,7 +301,7 @@ fun CoconutApp(viewModel: MainViewModel) {
             }
         }
 
-        // Top subtle status feedback pill
+        // Clean top feedback pill (Host Grotesk, never clips)
         val hasErr = state.errorMessage != null
         val bannerText = state.errorMessage ?: state.bannerMessage ?: ""
         AnimatedVisibility(
@@ -307,9 +311,9 @@ fun CoconutApp(viewModel: MainViewModel) {
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = 58.dp, start = 20.dp, end = 20.dp)
+                .padding(top = 60.dp, start = 20.dp, end = 20.dp)
         ) {
-            val shape = RoundedCornerShape(50)
+            val shape = RoundedCornerShape(16.dp)
             Box(
                 modifier = Modifier
                     .shadow(
@@ -320,16 +324,19 @@ fun CoconutApp(viewModel: MainViewModel) {
                     )
                     .clip(shape)
                     .background(if (hasErr) p.dangerSoft else p.surface)
-                    .border(1.dp, if (hasErr) p.danger.copy(alpha = 0.4f) else p.borderStrong, shape)
+                    .border(1.dp, if (hasErr) p.danger.copy(alpha = 0.35f) else p.borderStrong, shape)
                     .clickable { viewModel.clearBanner() }
-                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text(
                     text = bannerText,
-                    fontFamily = AzeretMono,
-                    fontSize = 11.sp,
+                    fontFamily = CherryHostGrotesk,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (hasErr) p.danger else p.textPrimary
+                    color = if (hasErr) p.danger else p.textPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -368,7 +375,7 @@ private fun LemonLockScreen(
     val activity = context as? FragmentActivity
     val syncPrefs = viewModel.syncManager.prefs
 
-    // Exact Cherry Lock Screen geometry with Lemon's pastel yellow / matte charcoal palette + Azeret Mono wordmark
+    // Exact Cherry Lock Screen geometry: pastel lemon light / matte charcoal dark + Azeret Mono wordmark
     val canvasBg = if (p.isDark) Color(0xFF32322F) else Color(0xFFFFF2B2)
     val wordmarkInk = if (p.isDark) Color(0xFFF4F3EF) else Color(0xFF1A170D)
     val subtleInk = if (p.isDark) Color(0xFFB3B0A8) else Color(0xFF6B5B1E)
@@ -494,10 +501,10 @@ private fun LemonLockScreen(
             Text(
                 text = "Lemon",
                 fontFamily = AzeretMono,
-                fontSize = 35.sp,
+                fontSize = 30.sp,
                 fontWeight = FontWeight.Bold,
                 color = wordmarkInk,
-                letterSpacing = (-0.6).sp
+                letterSpacing = (-0.5).sp
             )
         }
 
@@ -524,7 +531,8 @@ private fun LemonLockScreen(
                         text = statusMessage!!,
                         fontFamily = CherryHostGrotesk,
                         fontSize = 12.5.sp,
-                        color = subtleInk
+                        color = subtleInk,
+                        textAlign = TextAlign.Center
                     )
                 }
                 if (!isLockedOut || usePinFallback) {
@@ -559,7 +567,9 @@ private fun LemonLockScreen(
                             fontFamily = CherryHostGrotesk,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = wordmarkInk
+                            color = wordmarkInk,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

@@ -271,7 +271,8 @@ class DnsUpstreamResolver(
             }
             DnsProtocol.DOT -> {
                 val hostname = rawEndpoint.removePrefix("tls://").substringBefore(":").substringBefore("/")
-                val targetIp = ip.ifBlank { hostname }
+                // Pass empty IP when none is configured so resolveViaDoT bootstraps via the physical network (avoids VPN loop)
+                val targetIp = ip.takeIf { it.isNotBlank() && it != hostname } ?: ""
                 try {
                     resolveViaDoT(dnsPayload, targetIp, hostname, server.port.takeIf { it > 0 } ?: 853, network, timeoutMs)
                 } catch (e: Exception) {

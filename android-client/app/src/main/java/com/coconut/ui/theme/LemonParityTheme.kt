@@ -24,7 +24,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.coconut.R
 
-// Lemon replaces Cherry's Newsreader (Serif) with Azeret Mono everywhere for technical/network identity.
+// Lemon replaces Cherry's Newsreader (Serif) with Azeret Mono strictly for brand/title/network identity.
+// Because Azeret Mono glyphs are ~30% wider than Newsreader, display sizes are visually calibrated
+// so titles, wordmarks, and counters sit with identical breathing room and never clip.
 val AzeretMono = FontFamily(
     Font(R.font.azeret_mono_regular, FontWeight.Normal),
     Font(R.font.azeret_mono_medium, FontWeight.Medium),
@@ -39,28 +41,27 @@ val CherryHostGrotesk = FontFamily(
     Font(R.font.host_grotesk_bold, FontWeight.Bold)
 )
 
-// Locked top-bar "Lemon" wordmark (exact Cherry size/weight/tracking, Mono instead of Serif)
 val LemonWordmarkStyle = TextStyle(
     fontFamily = AzeretMono,
-    fontSize = 17.sp,
+    fontSize = 16.sp,
     lineHeight = 18.sp,
     fontWeight = FontWeight.SemiBold,
-    letterSpacing = (-0.34).sp,
+    letterSpacing = (-0.3).sp,
     platformStyle = PlatformTextStyle(includeFontPadding = false)
 )
 
 val LemonPageTitleStyle = TextStyle(
     fontFamily = AzeretMono,
-    fontSize = 26.sp,
+    fontSize = 24.sp,
     lineHeight = 30.sp,
     fontWeight = FontWeight.SemiBold,
-    letterSpacing = (-0.7).sp
+    letterSpacing = (-0.6).sp
 )
 
 val LemonHeroStyle = TextStyle(
     fontFamily = AzeretMono,
-    fontSize = 22.sp,
-    lineHeight = 26.sp,
+    fontSize = 20.sp,
+    lineHeight = 25.sp,
     fontWeight = FontWeight.SemiBold,
     letterSpacing = (-0.4).sp,
     fontFeatureSettings = "tnum"
@@ -68,9 +69,13 @@ val LemonHeroStyle = TextStyle(
 
 object LemonParityShapes {
     val tag = RoundedCornerShape(6.dp)
+    val iconWell = RoundedCornerShape(9.dp)
     val tile = RoundedCornerShape(10.dp)
     val input = RoundedCornerShape(10.dp)
     val card = RoundedCornerShape(20.dp)
+    val topRow = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    val bottomRow = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+    val flatRow = RoundedCornerShape(0.dp)
     val modal = RoundedCornerShape(28.dp)
     val pill = RoundedCornerShape(50)
 }
@@ -89,6 +94,7 @@ data class LemonPalette(
     val ambientShadow: Color,
     val spotShadow: Color,
     val iconButtonBg: Color,
+    val controlSurface: Color,
     val chipSelectedBg: Color,
     val selectedChipRing: Color,
     val textPrimary: Color,
@@ -106,8 +112,14 @@ data class LemonPalette(
     val dangerSoft: Color,
     val info: Color,
     val infoSoft: Color,
-    val monoPurple: Color,
-    val monoPurpleSoft: Color
+    val telemetryEmerald: Color,
+    val telemetryEmeraldBg: Color,
+    val telemetryAmber: Color,
+    val telemetryAmberBg: Color,
+    val telemetryRose: Color,
+    val telemetryRoseBg: Color,
+    val focusPurple: Color,
+    val focusPurpleSoft: Color
 )
 
 val LemonDarkPalette = LemonPalette(
@@ -117,18 +129,19 @@ val LemonDarkPalette = LemonPalette(
     surfaceElevated = Color(0xFF232320),
     surfaceHover = Color(0xFF232320),
     inputBg = Color(0xFF181816),
-    border = Color(0x0FFFFFFF),
-    borderStrong = Color(0x26F4F3EF),
+    border = Color(0x0FFFFFFF),          // rgba(255,255,255,0.06)
+    borderStrong = Color(0x26F4F3EF),    // rgba(244,243,239,0.15)
     cardRim = Color(0x0FFFFFFF),
     ambientShadow = Color(0x40000000),
     spotShadow = Color(0x4D000000),
     iconButtonBg = Color(0xFF262624),
+    controlSurface = Color(0xFF262624),
     chipSelectedBg = Color(0xFF2A2A26),
     selectedChipRing = Color(0xFFF4F3EF),
-    textPrimary = Color(0xFFF4F3EF),
-    textSecondary = Color(0xFFB3B0A8),
-    textMuted = Color(0xFF8C8980),
-    accent = Color(0xFFFBDB7B),
+    textPrimary = Color(0xFFF4F3EF),     // 16.88:1 on canvas
+    textSecondary = Color(0xFFB3B0A8),   // 8.65:1 on canvas
+    textMuted = Color(0xFF8C8980),       // 5.36:1 on canvas
+    accent = Color(0xFFFBDB7B),          // Crisp Lemon Yellow
     accentText = Color(0xFFFBDB7B),
     accentSoft = Color(0x24FBDB7B),
     onAccent = Color(0xFF171715),
@@ -140,8 +153,14 @@ val LemonDarkPalette = LemonPalette(
     dangerSoft = Color(0x24FF5252),
     info = Color(0xFF60A5FA),
     infoSoft = Color(0x1F60A5FA),
-    monoPurple = Color(0xFFC084FC),
-    monoPurpleSoft = Color(0x24C084FC)
+    telemetryEmerald = Color(0xFF34D399),
+    telemetryEmeraldBg = Color(0x2234D399),
+    telemetryAmber = Color(0xFFFACC15),
+    telemetryAmberBg = Color(0x24FACC15),
+    telemetryRose = Color(0xFFFB7185),
+    telemetryRoseBg = Color(0x20FB7185),
+    focusPurple = Color(0xFFC084FC),
+    focusPurpleSoft = Color(0x24C084FC)
 )
 
 val LemonLightPalette = LemonPalette(
@@ -151,19 +170,20 @@ val LemonLightPalette = LemonPalette(
     surfaceElevated = Color(0xFFF7F7F7),
     surfaceHover = Color(0xFFEEEEEE),
     inputBg = Color(0xFFF7F7F7),
-    border = Color(0x0F000000),
-    borderStrong = Color(0x24171715),
-    cardRim = Color(0x0A000000),
-    ambientShadow = Color(0x12000000),
-    spotShadow = Color(0x17000000),
+    border = Color(0x0F000000),          // rgba(0,0,0,0.06)
+    borderStrong = Color(0x24171715),    // rgba(23,23,21,0.14)
+    cardRim = Color(0x0A000000),         // rgba(0,0,0,0.04)
+    ambientShadow = Color(0x12000000),   // ~7% black
+    spotShadow = Color(0x17000000),      // ~9% black
     iconButtonBg = Color(0xFFF2F2F2),
+    controlSurface = Color(0xFFFFFFFF),
     chipSelectedBg = Color(0xFFF2F2F2),
     selectedChipRing = Color(0xFF222222),
-    textPrimary = Color(0xFF171715),
-    textSecondary = Color(0xFF55534D),
-    textMuted = Color(0xFF6D6A63),
-    accent = Color(0xFFFACC15),
-    accentText = Color(0xFF8A6200),
+    textPrimary = Color(0xFF171715),     // 17.95:1 on white
+    textSecondary = Color(0xFF55534D),   // 7.69:1 on white
+    textMuted = Color(0xFF6D6A63),       // 5.40:1 on white
+    accent = Color(0xFFFACC15),          // Vivid Lemon Gold
+    accentText = Color(0xFF8A6200),      // WCAG AA 5.49:1 on white
     accentSoft = Color(0x2EEAB308),
     onAccent = Color(0xFF171715),
     positive = Color(0xFF16A34A),
@@ -174,8 +194,14 @@ val LemonLightPalette = LemonPalette(
     dangerSoft = Color(0x1ADC2626),
     info = Color(0xFF2563EB),
     infoSoft = Color(0x1A2563EB),
-    monoPurple = Color(0xFF9333EA),
-    monoPurpleSoft = Color(0x1E9333EA)
+    telemetryEmerald = Color(0xFF047857), // WCAG AA 5.48:1
+    telemetryEmeraldBg = Color(0x1810B981),
+    telemetryAmber = Color(0xFFB45309),   // WCAG AA 5.02:1
+    telemetryAmberBg = Color(0x22EAB308),
+    telemetryRose = Color(0xFFBE123C),    // WCAG AA 6.29:1
+    telemetryRoseBg = Color(0x16F43F5E),
+    focusPurple = Color(0xFF7E22CE),
+    focusPurpleSoft = Color(0x1E9333EA)
 )
 
 val LocalLemonPalette = staticCompositionLocalOf { LemonDarkPalette }
@@ -200,9 +226,13 @@ fun LemonParityTheme(
     }
 }
 
-fun Modifier.lemonCard(p: LemonPalette, shape: Shape = LemonParityShapes.card): Modifier = this
+fun Modifier.lemonCard(
+    p: LemonPalette,
+    shape: Shape = LemonParityShapes.card,
+    lightElevationDp: Float = 4f
+): Modifier = this
     .shadow(
-        elevation = if (p.isDark) 0.dp else 4.dp,
+        elevation = if (p.isDark) 0.dp else lightElevationDp.dp,
         shape = shape,
         ambientColor = p.ambientShadow,
         spotColor = p.spotShadow,
