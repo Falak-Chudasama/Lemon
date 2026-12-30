@@ -20,6 +20,7 @@ import androidx.core.app.NotificationCompat
 import com.coconut.MainActivity
 import com.coconut.R
 import com.coconut.data.AppDatabase
+import com.coconut.data.DnsScheduleEntity
 import com.coconut.data.DnsScheduleMode
 import com.coconut.data.DnsServerEntity
 import com.coconut.policy.ActiveDnsProfileMode
@@ -40,7 +41,9 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.Inet4Address
 import java.nio.ByteBuffer
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -60,13 +63,18 @@ class CoconutVpnService : VpnService() {
     private val policyEngine = DomainPolicyEngine()
     private val dnsCache = DnsCache(maxEntries = 1024)
     private lateinit var blocklistManager: BlocklistManager
-    private val dnsExecutor = Executors.newFixedThreadPool(4)
+    private val dnsExecutor = Executors.newFixedThreadPool(8)
     private val upstreamResolver = DnsUpstreamResolver(dnsExecutor)
     private val tcpSessions = ConcurrentHashMap<String, TcpDnsSession>()
     @Volatile private var currentDnsConfig: com.coconut.data.DnsConfigurationEntity? = null
+    @Volatile private var currentSchedule: DnsScheduleEntity? = null
     @Volatile private var activeServers: List<DnsServerEntity> = emptyList()
     @Volatile private var effectiveSafeSearch: Boolean = false
     @Volatile private var effectiveYoutubeRestricted: Boolean = false
+    @Volatile private var cachedNightActive: Boolean = false
+    @Volatile private var lastNightCheckMs: Long = 0L
+    @Volatile private var lastTelemetryEmitMs: Long = 0L
+    @Volatile private var lastTcpPruneMs: Long = 0L
     private val telemetryMap = ConcurrentHashMap<String, DnsServerTelemetry>()
     private val blockedCounter = AtomicLong(0L)
     private val allowedCounter = AtomicLong(0L)
@@ -191,6 +199,27 @@ class CoconutVpnService : VpnService() {
             }
         }
 
+        // Observe Night Lock schedule directly so clock transitions at 11:00 PM / 6:00 AM
+        // ALWAYS force SafeSearch & YouTube Restricted ON with zero reliance on exact alarms.
+        serviceScope.launch {
+            val db = AppDatabase.get(applicationContext)
+            val coordinator = LemonPolicyCoordinator.getInstance(applicationContext)
+            db.dnsScheduleDao().getScheduleFlow().collectLatest { sched ->
+                currentSchedule = sched
+                lastNightCheckMs = 0L // Force immediate re-eval
+                if (isNightLockActiveNow()) {
+                    dnsCache.clear()
+                }
+            }
+            coordinator.reconcile("vpn_service_schedule")
+        }
+
+        // Immediately reconcile policy when VPN service starts (covers OS START_STICKY restarts)
+        serviceScope.launch {
+            val coordinator = LemonPolicyCoordinator.getInstance(applicationContext)
+            coordinator.reconcile("vpn_service_create")
+        }
+
         // Reactively track effective SafeSearch & YouTube Restricted (forced ON during Focus/Night/Quarantine)
         serviceScope.launch {
             val coordinator = LemonPolicyCoordinator.getInstance(applicationContext)
@@ -207,6 +236,35 @@ class CoconutVpnService : VpnService() {
         }
 
         registerPhysicalNetworkTracker()
+    }
+
+    private fun isNightLockActiveNow(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastNightCheckMs < 5_000L) return cachedNightActive
+        val s = currentSchedule
+        val startMin = (s?.startHour ?: 23) * 60 + (s?.startMinute ?: 0)
+        val endMin = (s?.endHour ?: 6) * 60 + (s?.endMinute ?: 0)
+        val cal = Calendar.getInstance()
+        val curMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val active = when {
+            startMin > endMin -> curMin >= startMin || curMin < endMin
+            startMin < endMin -> curMin in startMin until endMin
+            else -> false
+        }
+        if (active != cachedNightActive) {
+            cachedNightActive = active
+            dnsCache.clear()
+        }
+        lastNightCheckMs = now
+        return active
+    }
+
+    private fun emitTelemetryThrottled() {
+        val now = System.currentTimeMillis()
+        if (now - lastTelemetryEmitMs >= 500L) {
+            lastTelemetryEmitMs = now
+            _serverTelemetry.value = telemetryMap.toMap()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -270,6 +328,12 @@ class CoconutVpnService : VpnService() {
                     val bytesRead = inputStream.read(packetBuffer)
                     if (bytesRead <= 0) continue
 
+                    val loopNow = System.currentTimeMillis()
+                    if (loopNow - lastTcpPruneMs > 10_000L) {
+                        lastTcpPruneMs = loopNow
+                        pruneStaleTcpSessions()
+                    }
+
                     val ipInfo = DnsPacketParser.parseIpPacket(packetBuffer, bytesRead) ?: continue
                     if (ipInfo.dstPort != 53) {
                         // Safely drop non-DNS traffic addressed to the virtual endpoint
@@ -313,11 +377,12 @@ class CoconutVpnService : VpnService() {
                             outputStream.flush()
                         }
                     } else {
-                        // 1b. SafeSearch & YouTube Restricted enforcement (forced ON during Focus / Night Lock)
+                        // 1b. SafeSearch & YouTube Restricted enforcement (ALWAYS forced ON during Night Lock / Focus / Quarantine)
+                        val nightNow = isNightLockActiveNow()
                         val forcedIp = SafeSearchEnforcer.resolveForcedIpv4(
                             query.question.qname,
-                            safeSearchEnabled = effectiveSafeSearch,
-                            youtubeRestrictedEnabled = effectiveYoutubeRestricted
+                            safeSearchEnabled = effectiveSafeSearch || nightNow,
+                            youtubeRestrictedEnabled = effectiveYoutubeRestricted || nightNow
                         )
                         if (forcedIp != null && (query.question.qtype == 1 || query.question.qtype == 28 || query.question.qtype == 65)) {
                             val safePayload = if (query.question.qtype == 1) {
@@ -387,7 +452,7 @@ class CoconutVpnService : VpnService() {
                     lastCheckedAt = System.currentTimeMillis(),
                     blockedCount = prev.blockedCount + (if (blocked) 1L else 0L)
                 )
-                _serverTelemetry.value = telemetryMap.toMap()
+                emitTelemetryThrottled()
             },
             onSuccess = { answer ->
                 try {
@@ -545,10 +610,11 @@ class CoconutVpnService : VpnService() {
             sendTcpDnsResponse(nxDomain, ipInfo, session, outputStream)
             tcpSessions.remove(session.key)
         } else {
+            val nightNow = isNightLockActiveNow()
             val forcedIp = SafeSearchEnforcer.resolveForcedIpv4(
                 query.question.qname,
-                safeSearchEnabled = effectiveSafeSearch,
-                youtubeRestrictedEnabled = effectiveYoutubeRestricted
+                safeSearchEnabled = effectiveSafeSearch || nightNow,
+                youtubeRestrictedEnabled = effectiveYoutubeRestricted || nightNow
             )
             if (forcedIp != null && (query.question.qtype == 1 || query.question.qtype == 28 || query.question.qtype == 65)) {
                 val safePayload = if (query.question.qtype == 1) {
@@ -616,7 +682,7 @@ class CoconutVpnService : VpnService() {
                     lastCheckedAt = System.currentTimeMillis(),
                     blockedCount = prev.blockedCount + (if (blocked) 1L else 0L)
                 )
-                _serverTelemetry.value = telemetryMap.toMap()
+                emitTelemetryThrottled()
             },
             onSuccess = { answer ->
                 try {
@@ -675,6 +741,16 @@ class CoconutVpnService : VpnService() {
             override fun onAvailable(network: Network) {
                 activePhysicalNetwork = network
                 dnsCache.clear() // Network changed, flush DNS cache
+                serviceScope.launch {
+                    SafeSearchEnforcer.refreshLiveVips { host ->
+                        runCatching {
+                            network.getAllByName(host)
+                                .firstOrNull { it is Inet4Address }
+                                ?.address
+                        }.getOrNull()
+                    }
+                    dnsCache.clear()
+                }
             }
 
             override fun onLost(network: Network) {

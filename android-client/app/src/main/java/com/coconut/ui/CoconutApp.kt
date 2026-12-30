@@ -1,11 +1,5 @@
 package com.coconut.ui
 
-import android.content.Intent
-import android.provider.Settings
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
-import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
-import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -62,15 +56,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.fragment.app.FragmentActivity
 import com.coconut.R
 import com.coconut.ui.screens.DnsScreen
 import com.coconut.ui.screens.SettingsScreen
@@ -109,14 +100,6 @@ fun CoconutApp(viewModel: MainViewModel) {
         }
     }
 
-    if (state.isAppLockEnabled && !state.isSessionUnlocked) {
-        LemonLockScreen(
-            viewModel = viewModel,
-            onUnlockSuccess = { viewModel.unlockSession() }
-        )
-        return
-    }
-
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { LemonMainTab.entries.size })
     val activeTab by remember { derivedStateOf { LemonMainTab.entries[pagerState.currentPage] } }
     var showSyncModal by remember { mutableStateOf(false) }
@@ -137,7 +120,6 @@ fun CoconutApp(viewModel: MainViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Left: Logo + Azeret Mono wordmark + 7dp live Tailscale sync status dot
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -165,7 +147,6 @@ fun CoconutApp(viewModel: MainViewModel) {
                         )
                     }
 
-                    // Right: 40dp circular Settings + cross-rotating Sun/Moon toggle (exact Cherry!)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -287,7 +268,7 @@ fun CoconutApp(viewModel: MainViewModel) {
         ) { innerPadding ->
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 1,
+                beyondViewportPageCount = 0,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -300,7 +281,6 @@ fun CoconutApp(viewModel: MainViewModel) {
             }
         }
 
-        // Clean top feedback pill (Host Grotesk, never clips)
         val hasErr = state.errorMessage != null
         val bannerText = state.errorMessage ?: state.bannerMessage ?: ""
         AnimatedVisibility(
@@ -363,17 +343,23 @@ fun CoconutApp(viewModel: MainViewModel) {
     }
 }
 
+/**
+ * Exact Cherry Lock Screen layout & cooldown behavior adapted with Lemon's palette,
+ * Azeret Mono wordmark, crisp Lemon.svg vector mark, and custom-tinted fingerprint.svg.
+ * Always shows a tappable unlock pill when not locked out so One UI can never trap the user.
+ */
 @Composable
-private fun LemonLockScreen(
-    viewModel: MainViewModel,
-    onUnlockSuccess: () -> Unit
+fun LemonLockScreen(
+    statusMessage: String?,
+    needsEnroll: Boolean,
+    lockoutUntilMs: Long,
+    usePinFallback: Boolean,
+    onLockoutExpired: () -> Unit,
+    onUnlockClick: () -> Unit,
+    onOpenEnroll: () -> Unit,
+    onExitClick: () -> Unit
 ) {
     val p = LocalLemonPalette.current
-    val context = LocalContext.current
-    val activity = context as? FragmentActivity
-    val syncPrefs = viewModel.syncManager.prefs
-
-    // Exact Cherry Lock Screen geometry: pastel lemon light / matte charcoal dark + Azeret Mono wordmark
     val canvasBg = if (p.isDark) Color(0xFF32322F) else Color(0xFFFFF2B2)
     val wordmarkInk = if (p.isDark) Color(0xFFF4F3EF) else Color(0xFF1A170D)
     val subtleInk = if (p.isDark) Color(0xFFB3B0A8) else Color(0xFF6B5B1E)
@@ -381,77 +367,9 @@ private fun LemonLockScreen(
     val actionSurface = if (p.isDark) Color(0xFF222220) else Color(0x181A170D)
     val actionBorder = if (p.isDark) Color(0x26FFFFFF) else Color(0x241A170D)
 
-    val lockoutUntilMs by syncPrefs.biometricLockoutUntilMs.collectAsState()
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var usePinFallback by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var promptLaunched by remember { mutableStateOf(false) }
-
     val remainingSec = ((lockoutUntilMs - nowMs) / 1000L).coerceAtLeast(0L)
     val isLockedOut = lockoutUntilMs > 0L && remainingSec > 0L
-
-    fun launchBiometric(pinMode: Boolean = false) {
-        val act = activity ?: return
-        val bm = BiometricManager.from(act)
-        val authenticators = if (pinMode && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            BIOMETRIC_STRONG or DEVICE_CREDENTIAL
-        } else {
-            BIOMETRIC_STRONG
-        }
-        val canAuth = bm.canAuthenticate(authenticators)
-        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            statusMessage = if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
-                "Enroll fingerprint in Settings"
-            } else {
-                "Biometric hardware unavailable"
-            }
-            return
-        }
-        val executor = ContextCompat.getMainExecutor(act)
-        val prompt = BiometricPrompt(
-            act,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    syncPrefs.clearBiometricLockout()
-                    statusMessage = null
-                    usePinFallback = false
-                    onUnlockSuccess()
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    when (errorCode) {
-                        BiometricPrompt.ERROR_LOCKOUT -> {
-                            syncPrefs.setBiometricLockoutUntil(System.currentTimeMillis() + 5 * 60_000L)
-                            statusMessage = null
-                        }
-                        BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> {
-                            usePinFallback = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
-                            syncPrefs.setBiometricLockoutUntil(System.currentTimeMillis() + 5 * 60_000L)
-                            statusMessage = null
-                        }
-                        BiometricPrompt.ERROR_NEGATIVE_BUTTON,
-                        BiometricPrompt.ERROR_USER_CANCELED -> {
-                            statusMessage = "Fingerprint required"
-                        }
-                        BiometricPrompt.ERROR_CANCELED -> Unit
-                        else -> statusMessage = errString.toString()
-                    }
-                }
-
-                override fun onAuthenticationFailed() {
-                    val lockedUntil = syncPrefs.recordBiometricFailure(maxAttempts = 5, lockoutMs = 5 * 60_000L)
-                    if (lockedUntil > 0L) statusMessage = null
-                }
-            }
-        )
-        val builder = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Lemon")
-            .setSubtitle(if (pinMode) "Use device PIN or pattern" else "Touch fingerprint sensor to unlock")
-            .setAllowedAuthenticators(authenticators)
-        if (!pinMode) builder.setNegativeButtonText("Cancel")
-        runCatching { prompt.authenticate(builder.build()) }
-    }
 
     LaunchedEffect(lockoutUntilMs) {
         if (lockoutUntilMs <= 0L) return@LaunchedEffect
@@ -459,20 +377,10 @@ private fun LemonLockScreen(
             val cur = System.currentTimeMillis()
             nowMs = cur
             if (cur >= lockoutUntilMs) {
-                syncPrefs.clearBiometricLockout()
-                usePinFallback = false
-                statusMessage = null
-                launchBiometric(false)
+                onLockoutExpired()
                 break
             }
             delay(1000L)
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (!promptLaunched && !isLockedOut) {
-            promptLaunched = true
-            launchBiometric(false)
         }
     }
 
@@ -506,81 +414,74 @@ private fun LemonLockScreen(
             )
         }
 
-        if (isLockedOut || statusMessage != null || usePinFallback) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 44.dp, start = 24.dp, end = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (isLockedOut) {
-                    val mins = remainingSec / 60L
-                    val secs = remainingSec % 60L
-                    Text(
-                        text = "Too many attempts · try again in %d:%02d".format(mins, secs),
-                        fontFamily = CherryHostGrotesk,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = subtleInk
-                    )
-                } else if (statusMessage != null) {
-                    Text(
-                        text = statusMessage!!,
-                        fontFamily = CherryHostGrotesk,
-                        fontSize = 12.5.sp,
-                        color = subtleInk,
-                        textAlign = TextAlign.Center
-                    )
-                }
-                if (!isLockedOut || usePinFallback) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(actionSurface)
-                            .border(1.dp, actionBorder, RoundedCornerShape(50))
-                            .clickable {
-                                if (statusMessage == "Enroll fingerprint in Settings") {
-                                    runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
-                                } else {
-                                    launchBiometric(usePinFallback)
-                                }
-                            }
-                            .padding(horizontal = 20.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_fingerprint),
-                            contentDescription = null,
-                            tint = fpTint,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = when {
-                                statusMessage == "Enroll fingerprint in Settings" -> "Open Settings"
-                                usePinFallback -> "Use phone PIN"
-                                else -> "Tap to unlock"
-                            },
-                            fontFamily = CherryHostGrotesk,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = wordmarkInk,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 44.dp, start = 24.dp, end = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isLockedOut) {
+                val mins = remainingSec / 60L
+                val secs = remainingSec % 60L
                 Text(
-                    text = "Close",
+                    text = "Too many attempts · try again in %d:%02d".format(mins, secs),
+                    fontFamily = CherryHostGrotesk,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = subtleInk,
+                    textAlign = TextAlign.Center
+                )
+            } else if (statusMessage != null) {
+                Text(
+                    text = statusMessage,
                     fontFamily = CherryHostGrotesk,
                     fontSize = 12.5.sp,
                     color = subtleInk,
-                    modifier = Modifier
-                        .clickable { activity?.finish() }
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                    textAlign = TextAlign.Center
                 )
             }
+            if (!isLockedOut || usePinFallback) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(actionSurface)
+                        .border(1.dp, actionBorder, RoundedCornerShape(50))
+                        .clickable(onClick = if (needsEnroll) onOpenEnroll else onUnlockClick)
+                        .padding(horizontal = 20.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_fingerprint),
+                        contentDescription = null,
+                        tint = fpTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = when {
+                            needsEnroll -> "Open Settings"
+                            usePinFallback -> "Use phone PIN"
+                            else -> "Tap to unlock"
+                        },
+                        fontFamily = CherryHostGrotesk,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = wordmarkInk,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            Text(
+                text = "Close",
+                fontFamily = CherryHostGrotesk,
+                fontSize = 12.5.sp,
+                color = subtleInk,
+                modifier = Modifier
+                    .clickable(onClick = onExitClick)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
         }
     }
 }

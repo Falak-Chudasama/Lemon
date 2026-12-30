@@ -7,8 +7,6 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -26,7 +24,6 @@ object SiteIconCache {
     private val memoryCache = LruCache<String, ImageBitmap>(160)
     private val inFlight = ConcurrentHashMap<String, Boolean>()
     private val failedRecently = ConcurrentHashMap<String, Long>()
-    private val lock = Mutex()
     private const val RETRY_AFTER_MS = 10 * 60_000L
 
     private fun cacheFile(context: Context, domain: String): File {
@@ -62,7 +59,7 @@ object SiteIconCache {
             runCatching {
                 BitmapFactory.decodeFile(file.absolutePath)?.let { bmp ->
                     val img = bmp.asImageBitmap()
-                    lock.withLock { memoryCache.put(host, img) }
+                    memoryCache.put(host, img)
                     return@withContext img
                 }
             }
@@ -96,7 +93,7 @@ object SiteIconCache {
                         }
                     }
                     val img = scaled.asImageBitmap()
-                    lock.withLock { memoryCache.put(host, img) }
+                    memoryCache.put(host, img)
                     failedRecently.remove(host)
                     return@withContext img
                 }

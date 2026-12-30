@@ -60,7 +60,7 @@ class BlocklistManager(private val context: Context) {
         val localFile = File(blocklistDir, localFilename)
         if (localFile.exists() && localFile.length() > 0) {
             try {
-                val domains = parseDomainList(localFile.readLines())
+                val domains = localFile.bufferedReader().useLines { parseDomainLines(it) }
                 if (domains.isNotEmpty()) return domains
             } catch (_: Exception) {}
         }
@@ -68,8 +68,7 @@ class BlocklistManager(private val context: Context) {
         // Fallback to bundled asset
         return try {
             appContext.assets.open(assetFilename).use { input ->
-                val lines = BufferedReader(InputStreamReader(input)).readLines()
-                parseDomainList(lines)
+                BufferedReader(InputStreamReader(input)).useLines { parseDomainLines(it) }
             }
         } catch (_: Exception) {
             emptySet()
@@ -77,25 +76,14 @@ class BlocklistManager(private val context: Context) {
     }
 
     /**
-     * Atomically downloads and verifies blocklist updates over HTTPS.
+     * Atomically downloads and verifies blocklist updates over HTTPS on ANY connection (Wi-Fi or mobile data).
      */
-    suspend fun updateBlocklist(wifiOnly: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+    suspend fun updateBlocklist(wifiOnly: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         if (_isUpdating.value) return@withContext false
         _isUpdating.value = true
-        _lastUpdateStatus.value = "Checking network..."
+        _lastUpdateStatus.value = "Updating blocklists…"
 
         try {
-            // Check Wi-Fi constraint
-            val cm = appContext.getSystemService(ConnectivityManager::class.java)
-            val activeNetwork = cm.activeNetwork
-            val caps = cm.getNetworkCapabilities(activeNetwork)
-            val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-
-            if (wifiOnly && !isWifi) {
-                _lastUpdateStatus.value = "Skipped: Wi-Fi required"
-                return@withContext false
-            }
-
             val feeds = listOf(
                 Triple("hagezi_threat_mini", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.mini.txt", "threats.txt"),
                 Triple("hagezi_nsfw", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nsfw.txt", "adult.txt"),
@@ -103,18 +91,21 @@ class BlocklistManager(private val context: Context) {
             )
 
             var totalUpdatedRules = 0
+            var feedsUpdated = 0
             val now = System.currentTimeMillis()
 
             for ((sourceId, sourceUrl, filename) in feeds) {
-                _lastUpdateStatus.value = "Downloading $filename..."
+                _lastUpdateStatus.value = "Downloading $filename…"
                 val tempFile = File(blocklistDir, "${filename}.tmp")
                 val targetFile = File(blocklistDir, filename)
 
                 val downloaded = downloadFile(sourceUrl, tempFile)
-                if (!downloaded) continue
+                if (!downloaded) {
+                    tempFile.delete()
+                    continue
+                }
 
-                val lines = tempFile.readLines()
-                val parsedDomains = parseDomainList(lines)
+                val parsedDomains = tempFile.bufferedReader().useLines { parseDomainLines(it) }
 
                 if (parsedDomains.size < 100) {
                     tempFile.delete()
@@ -126,6 +117,7 @@ class BlocklistManager(private val context: Context) {
                 tempFile.renameTo(targetFile)
 
                 totalUpdatedRules += parsedDomains.size
+                feedsUpdated++
 
                 val sourceDao = db.blocklistSourceDao()
                 val source = sourceDao.getSourceById(sourceId)
@@ -134,13 +126,18 @@ class BlocklistManager(private val context: Context) {
                 }
             }
 
+            if (feedsUpdated == 0) {
+                _lastUpdateStatus.value = "Update failed: check internet connection"
+                return@withContext false
+            }
+
             val dnsDao = db.dnsConfigurationDao()
             val currentConfig = dnsDao.getConfiguration()
             if (currentConfig != null) {
-                dnsDao.update(currentConfig.copy(lastUpdateTimestamp = now))
+                dnsDao.update(currentConfig.copy(lastUpdateTimestamp = now, wifiOnly = false))
             }
 
-            _lastUpdateStatus.value = "Updated: $totalUpdatedRules rules active across feeds"
+            _lastUpdateStatus.value = "Updated $feedsUpdated/3 feeds ($totalUpdatedRules rules)"
             true
         } catch (e: Exception) {
             _lastUpdateStatus.value = "Update failed: ${e.message}"
@@ -176,18 +173,15 @@ class BlocklistManager(private val context: Context) {
         }
     }
 
-    private fun parseDomainList(lines: List<String>): Set<String> {
-        val result = HashSet<String>()
+    private fun parseDomainLines(lines: Sequence<String>): Set<String> {
+        val result = HashSet<String>(16384)
         for (raw in lines) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
 
             val domainPart = when {
-                // Adblock Plus format: ||example.com^
                 line.startsWith("||") && line.endsWith("^") -> line.substring(2, line.length - 1)
-                // Wildcard format: *.example.com
                 line.startsWith("*.") -> line.substring(2)
-                // Hosts format: 0.0.0.0 example.com or 127.0.0.1 example.com
                 line.startsWith("0.0.0.0 ") || line.startsWith("127.0.0.1 ") -> line.substringAfter(' ').trim()
                 else -> line
             }

@@ -26,7 +26,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center_horizontal"
             android:layout_marginTop="18dp"
-            android:fontFamily="@font/unbounded_bold"
+            android:fontFamily="@font/azeret_mono_bold"
             android:text="Application Snapped"
             android:textColor="#FAFAF9"
             android:textSize="20sp" />

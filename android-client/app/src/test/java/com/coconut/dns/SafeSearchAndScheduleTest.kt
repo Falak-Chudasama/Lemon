@@ -12,18 +12,35 @@ import org.junit.Test
 class SafeSearchAndScheduleTest {
 
     private val googleSafeIp = byteArrayOf(216.toByte(), 239.toByte(), 38, 120)
-    private val bingStrictIp = byteArrayOf(204.toByte(), 79, 197.toByte(), 220.toByte())
-    private val ddgSafeIp = byteArrayOf(52, 142.toByte(), 124, 215.toByte())
+    private val bingStrictIp = byteArrayOf(150.toByte(), 171.toByte(), 27, 16)
+    private val ddgSafeIp = byteArrayOf(20, 207.toByte(), 72, 188.toByte())
+    private val braveSafeIp = byteArrayOf(15, 197.toByte(), 160.toByte(), 66)
 
     @Test
-    fun testSafeSearchEnforcerGoogleBingDdg() {
+    fun testSafeSearchEnforcerGoogleBingDdgBrave() {
         assertArrayEquals(googleSafeIp, SafeSearchEnforcer.resolveForcedIpv4("www.google.com", safeSearchEnabled = true, youtubeRestrictedEnabled = false))
+        assertArrayEquals(googleSafeIp, SafeSearchEnforcer.resolveForcedIpv4("m.google.com", safeSearchEnabled = true, youtubeRestrictedEnabled = false))
         assertArrayEquals(googleSafeIp, SafeSearchEnforcer.resolveForcedIpv4("images.google.com", safeSearchEnabled = true, youtubeRestrictedEnabled = false))
         assertArrayEquals(googleSafeIp, SafeSearchEnforcer.resolveForcedIpv4("google.co.in.", safeSearchEnabled = true, youtubeRestrictedEnabled = false))
         assertArrayEquals(bingStrictIp, SafeSearchEnforcer.resolveForcedIpv4("www.bing.com", safeSearchEnabled = true, youtubeRestrictedEnabled = false))
         assertArrayEquals(ddgSafeIp, SafeSearchEnforcer.resolveForcedIpv4("duckduckgo.com", safeSearchEnabled = true, youtubeRestrictedEnabled = false))
+        assertArrayEquals(braveSafeIp, SafeSearchEnforcer.resolveForcedIpv4("search.brave.com", safeSearchEnabled = true, youtubeRestrictedEnabled = false))
         assertNull(SafeSearchEnforcer.resolveForcedIpv4("www.google.com", safeSearchEnabled = false, youtubeRestrictedEnabled = false))
         assertNull(SafeSearchEnforcer.resolveForcedIpv4("example.com", safeSearchEnabled = true, youtubeRestrictedEnabled = true))
+    }
+
+    @Test
+    fun testRefreshLiveVipsUpdatesSafely() {
+        val customIp = byteArrayOf(216.toByte(), 239.toByte(), 38, 119)
+        SafeSearchEnforcer.refreshLiveVips { host ->
+            if (host == "forcesafesearch.google.com") customIp else null
+        }
+        assertArrayEquals(customIp, SafeSearchEnforcer.resolveForcedIpv4("www.google.com", true, false))
+        // Restore verified default VIP
+        SafeSearchEnforcer.refreshLiveVips { host ->
+            if (host == "forcesafesearch.google.com") googleSafeIp else null
+        }
+        assertArrayEquals(googleSafeIp, SafeSearchEnforcer.resolveForcedIpv4("www.google.com", true, false))
     }
 
     @Test

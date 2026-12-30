@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -182,16 +183,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Quarantine State
+        // Quarantine active state & packages (countdown timer is observed directly in SnapScreen to avoid 1Hz full-app recomposition!)
         viewModelScope.launch {
             quarantineManager.isQuarantineActive.collectLatest { active ->
                 _state.update { it.copy(isQuarantineActive = active) }
-            }
-        }
-
-        viewModelScope.launch {
-            quarantineManager.remainingSeconds.collectLatest { remaining ->
-                _state.update { it.copy(quarantineRemainingSeconds = remaining) }
             }
         }
 
@@ -311,15 +306,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Focus Mode State
+        // Focus Mode active flag & label (countdown timer is observed directly in DnsScreen to avoid 1Hz full-app recomposition!)
         viewModelScope.launch {
             focusModeManager.isFocusActive.collectLatest { active ->
                 _state.update { it.copy(isFocusActive = active) }
-            }
-        }
-        viewModelScope.launch {
-            focusModeManager.remainingSeconds.collectLatest { sec ->
-                _state.update { it.copy(focusRemainingSeconds = sec) }
             }
         }
         viewModelScope.launch {
@@ -330,7 +320,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Multi-DNS Servers & Live Telemetry
         viewModelScope.launch {
-            repo.observeDnsServers().collectLatest { servers ->
+            repo.observeDnsServers().distinctUntilChanged().collectLatest { servers ->
                 _state.update { it.copy(dnsServers = servers) }
             }
         }
@@ -952,8 +942,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerBlocklistUpdate() {
         viewModelScope.launch {
-            val wifiOnly = _state.value.dnsConfig?.wifiOnly ?: true
-            repo.blocklistManager.updateBlocklist(wifiOnly = wifiOnly)
+            repo.blocklistManager.updateBlocklist(wifiOnly = false)
         }
     }
 

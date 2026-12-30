@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -44,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -72,10 +75,41 @@ import com.coconut.ui.components.MonoTag
 import com.coconut.ui.theme.AzeretMono
 import com.coconut.ui.theme.CherryHostGrotesk
 import com.coconut.ui.theme.LemonPageTitleStyle
+import com.coconut.ui.theme.LemonPalette
 import com.coconut.ui.theme.LemonParityShapes
 import com.coconut.ui.theme.LocalLemonPalette
 import com.coconut.ui.theme.lemonCard
 import java.util.concurrent.TimeUnit
+
+private fun groupedRowShape(index: Int, lastIndex: Int) = when {
+    lastIndex == 0 -> RoundedCornerShape(20.dp)
+    index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    index == lastIndex -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+    else -> RectangleShape
+}
+
+@Composable
+private fun GroupedCardRow(
+    index: Int,
+    lastIndex: Int,
+    p: LemonPalette,
+    content: @Composable () -> Unit
+) {
+    val shape = groupedRowShape(index, lastIndex)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (!p.isDark && index == lastIndex) {
+                    Modifier.shadow(2.dp, shape, ambientColor = p.ambientShadow, spotColor = p.spotShadow, clip = false)
+                } else Modifier
+            )
+            .clip(shape)
+            .background(p.surface)
+    ) {
+        content()
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -108,7 +142,6 @@ fun SnapScreen(viewModel: MainViewModel) {
                 val isSnapped = app.packageName in snappedPkgSet
                 val matchesFilter = when (appFilter) {
                     "Snapped" -> isSnapped
-                    "Active" -> !isSnapped
                     else -> true
                 }
                 matchesSearch && matchesFilter
@@ -126,12 +159,14 @@ fun SnapScreen(viewModel: MainViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(p.bg),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp)
     ) {
-        // 1. Clean Header (matches Cherry TodayScreen)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // 1. Clean Header
+        item(key = "header") {
+            Column(
+                modifier = Modifier.padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text("Snap", style = LemonPageTitleStyle.copy(color = p.textPrimary))
                 Text(
                     text = if (state.isAccessibilityGranted) {
@@ -148,9 +183,10 @@ fun SnapScreen(viewModel: MainViewModel) {
             }
         }
 
-        // 2. Clean 2-Cell Telemetry Bar (Apps | Sites — no 30d queue clutter)
-        item {
+        // 2. Clean 2-Cell Telemetry Bar (Apps | Sites)
+        item(key = "telemetry") {
             LemonTelemetryBar(
+                modifier = Modifier.padding(bottom = 16.dp),
                 items = listOf(
                     LemonTelemetryItem(
                         icon = Icons.Rounded.Apps,
@@ -172,9 +208,10 @@ fun SnapScreen(viewModel: MainViewModel) {
             )
         }
 
-        // 3. Cherry Sliding Segmented Control: Apps | Sites
-        item {
+        // 3. Sliding Segmented Control: Apps | Sites
+        item(key = "segment") {
             LemonParitySegmentedPills(
+                modifier = Modifier.padding(bottom = 16.dp),
                 options = listOf("Apps", "Sites"),
                 selected = state.selectedSnapSegment,
                 onSelect = { viewModel.setSelectedSnapSegment(it) }
@@ -183,10 +220,11 @@ fun SnapScreen(viewModel: MainViewModel) {
 
         if (state.selectedSnapSegment == "Apps") {
             if (!state.isAccessibilityGranted) {
-                item {
+                item(key = "a11y_banner") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(bottom = 16.dp)
                             .clip(LemonParityShapes.card)
                             .background(p.dangerSoft)
                             .border(1.dp, p.danger.copy(alpha = 0.28f), LemonParityShapes.card)
@@ -226,12 +264,14 @@ fun SnapScreen(viewModel: MainViewModel) {
             }
 
             if (state.isQuarantineActive) {
-                item {
-                    val m = state.quarantineRemainingSeconds / 60L
-                    val s = state.quarantineRemainingSeconds % 60L
+                item(key = "quarantine_banner") {
+                    val remainingSec by viewModel.quarantineManager.remainingSeconds.collectAsState()
+                    val m = remainingSec / 60L
+                    val s = remainingSec % 60L
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(bottom = 16.dp)
                             .lemonCard(p)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -265,8 +305,12 @@ fun SnapScreen(viewModel: MainViewModel) {
                 }
             }
 
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Search + All | Snapped (turns red on Snapped!)
+            item(key = "apps_controls") {
+                Column(
+                    modifier = Modifier.padding(bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     LemonParityInputField(
                         value = state.searchQuery,
                         onValueChange = { viewModel.setSearchQuery(it) },
@@ -275,42 +319,53 @@ fun SnapScreen(viewModel: MainViewModel) {
                         showClearButton = true
                     )
                     LemonParitySegmentedPills(
-                        options = listOf("All", "Snapped", "Active"),
+                        options = listOf("All", "Snapped"),
                         selected = appFilter,
-                        onSelect = { appFilter = it }
+                        onSelect = { appFilter = it },
+                        activeColors = mapOf("Snapped" to p.danger)
                     )
                 }
             }
 
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .lemonCard(p)
-                ) {
-                    if (state.appLoadingState == AppLoadingState.INITIAL_LOADING || state.appLoadingState == AppLoadingState.LOADING) {
+            // Virtualized app rows (huge lossless speedup — only visible rows compose!)
+            if (state.appLoadingState == AppLoadingState.INITIAL_LOADING || state.appLoadingState == AppLoadingState.LOADING) {
+                item(key = "apps_loading") {
+                    Box(modifier = Modifier.fillMaxWidth().lemonCard(p).padding(20.dp)) {
                         Text(
                             text = "Scanning installed apps…",
                             fontFamily = CherryHostGrotesk,
                             fontSize = 13.5.sp,
-                            color = p.textMuted,
-                            modifier = Modifier.padding(20.dp)
+                            color = p.textMuted
                         )
-                    } else if (filteredApps.isEmpty()) {
+                    }
+                }
+            } else if (filteredApps.isEmpty()) {
+                item(key = "apps_empty") {
+                    Box(modifier = Modifier.fillMaxWidth().lemonCard(p).padding(20.dp)) {
                         Text(
-                            text = "No matching apps found",
+                            text = if (appFilter == "Snapped") "No snapped apps yet" else "No matching apps found",
                             fontFamily = CherryHostGrotesk,
                             fontSize = 13.5.sp,
-                            color = p.textMuted,
-                            modifier = Modifier.padding(20.dp)
+                            color = p.textMuted
                         )
-                    } else {
-                        filteredApps.forEachIndexed { idx, app ->
-                            val isSnapped = app.packageName in snappedPkgSet
-                            val iconBitmap = remember(app.packageName) { mutableStateOf<ImageBitmap?>(null) }
-                            LaunchedEffect(app.packageName) {
-                                iconBitmap.value = AppIconCache.loadIcon(context, app.packageName)
-                            }
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = filteredApps,
+                    key = { _, app -> app.packageName }
+                ) { idx, app ->
+                    val isSnapped = app.packageName in snappedPkgSet
+                    val iconBitmap = remember(app.packageName) {
+                        mutableStateOf<ImageBitmap?>(AppIconCache.get(app.packageName))
+                    }
+                    LaunchedEffect(app.packageName) {
+                        if (iconBitmap.value == null) {
+                            iconBitmap.value = AppIconCache.loadIcon(context, app.packageName)
+                        }
+                    }
+                    GroupedCardRow(index = idx, lastIndex = filteredApps.lastIndex, p = p) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -394,11 +449,12 @@ fun SnapScreen(viewModel: MainViewModel) {
                 }
             }
         } else {
-            // --- SITES TAB (DNS-ONLY, modeled on Cherry's RemindersScreen capture card) ---
-            item {
+            // --- SITES TAB ---
+            item(key = "site_capture") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(bottom = 16.dp)
                         .lemonCard(p)
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -458,10 +514,11 @@ fun SnapScreen(viewModel: MainViewModel) {
             }
 
             if (state.pendingDomainRequests.isNotEmpty()) {
-                item {
+                item(key = "pending_30d") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(bottom = 16.dp)
                             .lemonCard(p)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -514,14 +571,18 @@ fun SnapScreen(viewModel: MainViewModel) {
                 }
             }
 
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item(key = "sites_controls") {
+                Column(
+                    modifier = Modifier.padding(bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     LemonParitySegmentedPills(
                         options = listOf("Blocked", "Allowed"),
                         selected = if (state.selectedRuleTab == "BLOCK") "Blocked" else "Allowed",
                         onSelect = { sel ->
                             viewModel.setSelectedRuleTab(if (sel == "Blocked") "BLOCK" else "ALLOW")
-                        }
+                        },
+                        activeColors = mapOf("Blocked" to p.danger)
                     )
                     if (activeSiteList.size > 4) {
                         LemonParityInputField(
@@ -536,31 +597,33 @@ fun SnapScreen(viewModel: MainViewModel) {
                 }
             }
 
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .lemonCard(p)
-                ) {
-                    if (filteredSites.isEmpty()) {
+            if (filteredSites.isEmpty()) {
+                item(key = "sites_empty") {
+                    Box(modifier = Modifier.fillMaxWidth().lemonCard(p).padding(20.dp)) {
                         Text(
                             text = if (state.selectedRuleTab == "BLOCK") "No blocked sites yet" else "No allowlisted sites yet",
                             fontFamily = CherryHostGrotesk,
                             fontSize = 13.5.sp,
-                            color = p.textMuted,
-                            modifier = Modifier.padding(20.dp)
+                            color = p.textMuted
                         )
-                    } else {
-                        filteredSites.forEachIndexed { idx, rule ->
-                            val isBlock = rule.ruleType == "BLOCK"
-                            val faviconState = remember(rule.domain) {
-                                mutableStateOf(SiteIconCache.getCached(rule.domain))
-                            }
-                            LaunchedEffect(rule.domain) {
-                                if (faviconState.value == null) {
-                                    faviconState.value = SiteIconCache.loadIcon(context, rule.domain)
-                                }
-                            }
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = filteredSites,
+                    key = { _, rule -> "${rule.ruleType}_${rule.domain}" }
+                ) { idx, rule ->
+                    val isBlock = rule.ruleType == "BLOCK"
+                    val faviconState = remember(rule.domain) {
+                        mutableStateOf(SiteIconCache.getCached(rule.domain))
+                    }
+                    LaunchedEffect(rule.domain) {
+                        if (faviconState.value == null) {
+                            faviconState.value = SiteIconCache.loadIcon(context, rule.domain)
+                        }
+                    }
+                    GroupedCardRow(index = idx, lastIndex = filteredSites.lastIndex, p = p) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -658,7 +721,7 @@ fun SnapScreen(viewModel: MainViewModel) {
         }
     }
 
-    // Two-step Snap Confirmation Dialog (Cherry-styled)
+    // Two-step Snap Confirmation Dialog
     state.pendingSnapApp?.let { pendingApp ->
         LemonParityModalDialog(onDismiss = { viewModel.cancelSnapConfirmation() }) {
             Row(

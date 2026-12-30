@@ -20,7 +20,7 @@ data class DnsConfigurationEntity(
     val blockAdultContent: Boolean = false,
     val blockAdsTrackers: Boolean = false,
     val autoUpdate: Boolean = true,
-    val wifiOnly: Boolean = true,
+    val wifiOnly: Boolean = false,
     val dnsCacheEnabled: Boolean = true,
     val lastUpdateTimestamp: Long = 0L,
     val primaryUpstream: String = "SYSTEM", // "SYSTEM", "ADGUARD_DEFAULT", "ADGUARD_FAMILY", "CLEANBROWSING_FAMILY", "CLOUDFLARE", "GOOGLE", "CUSTOM"

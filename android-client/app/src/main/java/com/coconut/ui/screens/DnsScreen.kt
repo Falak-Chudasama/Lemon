@@ -337,24 +337,18 @@ fun DnsScreen(viewModel: MainViewModel) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = if (state.isFocusActive) {
-                                    val m = state.focusRemainingSeconds / 60L
-                                    val s = state.focusRemainingSeconds % 60L
-                                    if (isNightActive) {
-                                        "%02d:%02d left · Night lock continues".format(m, s)
-                                    } else {
-                                        "%02d:%02d left · using Focus DNS".format(m, s)
-                                    }
-                                } else {
-                                    "Switches to Focus DNS immediately"
-                                },
-                                fontFamily = if (state.isFocusActive) AzeretMono else CherryHostGrotesk,
-                                fontSize = if (state.isFocusActive) 11.5.sp else 12.sp,
-                                color = if (state.isFocusActive) p.accentText else p.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (state.isFocusActive) {
+                                FocusCountdownSubtitle(viewModel = viewModel, isNightActive = isNightActive)
+                            } else {
+                                Text(
+                                    text = "Switches to Focus DNS immediately",
+                                    fontFamily = CherryHostGrotesk,
+                                    fontSize = 12.sp,
+                                    color = p.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         if (state.isFocusActive) {
                             LemonPillButton(
@@ -449,7 +443,7 @@ fun DnsScreen(viewModel: MainViewModel) {
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "$schedLabel · tap to change",
+                            text = "$schedLabel · edit",
                             fontFamily = CherryHostGrotesk,
                             fontSize = 12.sp,
                             color = p.textMuted,
@@ -666,13 +660,16 @@ fun DnsScreen(viewModel: MainViewModel) {
             }
         }
 
-        // 6. SafeSearch & Content Filters (SafeSearch & YouTube Restricted forced ON in Focus/Night Lock)
+        // 6. SafeSearch & Content Filters (SafeSearch & YouTube Restricted ALWAYS forced ON in Night Lock / Focus / Quarantine)
         item {
-            val cfg = state.dnsConfig
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 LemonSectionHeader(
                     title = "SafeSearch & filters",
-                    subtitle = if (isStrictWindow) "SafeSearch locked on during Focus / Night lock" else "Built-in search & HaGeZi protection"
+                    subtitle = if (isStrictWindow) {
+                        "Locked on during Focus / Night lock"
+                    } else {
+                        "DNS VIPs · turn off browser Secure DNS"
+                    }
                 )
                 Column(
                     modifier = Modifier
@@ -682,7 +679,7 @@ fun DnsScreen(viewModel: MainViewModel) {
                     BlocklistRow(
                         icon = Icons.Rounded.Search,
                         title = "SafeSearch",
-                        subtitle = if (isStrictWindow) "Forced on · Google, Bing, DuckDuckGo" else "Google, Bing, DuckDuckGo",
+                        subtitle = if (isStrictWindow) "Forced on · Google, Bing, DDG, Brave" else "Google, Bing, DDG, Brave",
                         checked = state.effectiveSafeSearch,
                         locked = isStrictWindow,
                         onCheckedChange = { viewModel.updateDnsConfiguration(safeSearchEnabled = it) }
@@ -803,6 +800,26 @@ private fun resolveDnsIconHost(server: DnsServerEntity): String? {
             else null
         }
     }
+}
+
+@Composable
+private fun FocusCountdownSubtitle(viewModel: MainViewModel, isNightActive: Boolean) {
+    val p = LocalLemonPalette.current
+    val remainingSec by viewModel.focusModeManager.remainingSeconds.collectAsState()
+    val m = remainingSec / 60L
+    val s = remainingSec % 60L
+    Text(
+        text = if (isNightActive) {
+            "%02d:%02d left · Night lock continues".format(m, s)
+        } else {
+            "%02d:%02d left · using Focus DNS".format(m, s)
+        },
+        fontFamily = AzeretMono,
+        fontSize = 11.5.sp,
+        color = p.accentText,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 @Composable
