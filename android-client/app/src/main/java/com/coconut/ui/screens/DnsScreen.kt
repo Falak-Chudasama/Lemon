@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -118,13 +117,12 @@ fun DnsScreen(viewModel: MainViewModel) {
     val isRevoked = state.vpnRuntimeState == VpnRuntimeState.REVOKED
 
     val modeSubtitle = when {
-        isRevoked && state.effectiveDnsDesired -> "Paused by another VPN"
         state.activeDnsMode == ActiveDnsProfileMode.QUARANTINE -> "Quarantine active · Strict DNS"
         isNightActive -> "Night lock · $schedLabel"
         state.activeDnsMode == ActiveDnsProfileMode.FOCUS -> "Focus mode active"
-        isProtected -> "Free time · ${state.activeServerIds.size} DNS running"
-        isStarting -> "Starting local DNS…"
-        else -> "Off · tap Shield to start"
+        isProtected -> "${state.activeServerIds.size} DNS running together"
+        isStarting -> "Starting DNS Shield…"
+        else -> "DNS Shield paused · tap Turn on"
     }
 
     val filteredServers = remember(state.dnsServers, filterMode) {
@@ -162,20 +160,17 @@ fun DnsScreen(viewModel: MainViewModel) {
             val shieldVal = when {
                 isProtected -> "On"
                 isStarting -> "Start"
-                isRevoked && state.effectiveDnsDesired -> "Paused"
                 else -> "Off"
             }
             val shieldTint = when {
                 isProtected -> p.telemetryEmerald
-                isRevoked && state.effectiveDnsDesired -> p.telemetryAmber
                 isStarting -> p.info
-                else -> p.textMuted
+                else -> p.telemetryAmber
             }
             val shieldBg = when {
                 isProtected -> p.telemetryEmeraldBg
-                isRevoked && state.effectiveDnsDesired -> p.telemetryAmberBg
                 isStarting -> p.infoSoft
-                else -> p.iconButtonBg
+                else -> p.telemetryAmberBg
             }
             LemonTelemetryBar(
                 items = listOf(
@@ -208,8 +203,8 @@ fun DnsScreen(viewModel: MainViewModel) {
             )
         }
 
-        // 3. Friendly Resume Banner when Tailscale took the VPN slot
-        if (isRevoked && state.effectiveDnsDesired) {
+        // 3. Single clean one-tap banner ONLY when DNS Shield isn't running (zero Tailscale nags!)
+        if (!isProtected && !isStarting && state.effectiveDnsDesired) {
             item {
                 Row(
                     modifier = Modifier
@@ -221,42 +216,23 @@ fun DnsScreen(viewModel: MainViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Paused by Tailscale or another VPN",
-                            fontFamily = CherryHostGrotesk,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = p.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Done syncing? Tap Resume to turn Lemon DNS back on.",
-                            fontFamily = CherryHostGrotesk,
-                            fontSize = 12.sp,
-                            color = p.textSecondary,
-                            maxLines = 2
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
-                        LemonPillButton(
-                            text = "Resume",
-                            onClick = requestEnableDns,
-                            variant = LemonPillVariant.PRIMARY,
-                            compact = true
-                        )
-                        if (state.isTailscaleInstalled) {
-                            LemonPillButton(
-                                text = if (state.isSwitchingTailscale) "Syncing" else "Sync & off",
-                                onClick = { viewModel.syncViaTailscale(restoreDnsAfter = true) },
-                                variant = LemonPillVariant.SECONDARY,
-                                enabled = !state.isSwitchingTailscale,
-                                compact = true
-                            )
-                        }
-                    }
+                    Text(
+                        text = "DNS Shield is paused",
+                        fontFamily = CherryHostGrotesk,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    LemonPillButton(
+                        text = "Turn on",
+                        onClick = requestEnableDns,
+                        variant = LemonPillVariant.PRIMARY,
+                        compact = true
+                    )
                 }
             }
         }
@@ -307,57 +283,6 @@ fun DnsScreen(viewModel: MainViewModel) {
                         onCheckedChange = { enable ->
                             if (enable) requestEnableDns() else viewModel.toggleDns(false)
                         }
-                    )
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 62.dp, end = 16.dp),
-                    thickness = 1.dp,
-                    color = p.border
-                )
-
-                // Row 1b: Tailscale VPN toggle (Android allows 1 VPN at a time — yields DNS slot)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 60.dp)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    LemonIconWell(
-                        icon = Icons.Rounded.VpnKey,
-                        tint = if (state.isTailscaleVpnActive) p.info else p.textSecondary,
-                        background = if (state.isTailscaleVpnActive) p.infoSoft else p.iconButtonBg
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Tailscale VPN",
-                            fontFamily = CherryHostGrotesk,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = p.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = when {
-                                !state.isTailscaleInstalled -> "Tailscale app not installed"
-                                state.isSwitchingTailscale -> "Switching VPN slot…"
-                                state.isTailscaleVpnActive -> "Connected · pauses DNS while on"
-                                else -> "Tap to toggle (1 VPN limit)"
-                            },
-                            fontFamily = CherryHostGrotesk,
-                            fontSize = 12.sp,
-                            color = if (state.isTailscaleVpnActive) p.info else p.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    LemonToggle(
-                        checked = state.isTailscaleVpnActive,
-                        enabled = state.isTailscaleInstalled && !state.isSwitchingTailscale,
-                        onCheckedChange = { enable -> viewModel.toggleTailscaleVpn(enable) }
                     )
                 }
 

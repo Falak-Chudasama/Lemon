@@ -13,9 +13,9 @@ import kotlinx.coroutines.flow.Flow
 data class DnsConfigurationEntity(
     @PrimaryKey
     val id: Int = 1,
-    val dnsEnabled: Boolean = false, // Legacy runtime field; preserved for compatibility
-    val manualDnsEnabled: Boolean = false, // Authoritative user preference toggle
-    val manualDnsConfirmed: Boolean = false, // One-time confirmation state; ensures user intent is explicitly captured
+    val dnsEnabled: Boolean = true, // Legacy runtime field; preserved for compatibility
+    val manualDnsEnabled: Boolean = true, // Authoritative user preference toggle (ON by default)
+    val manualDnsConfirmed: Boolean = true, // Default ON without nagging prompt
     val blockThreats: Boolean = true,
     val blockAdultContent: Boolean = false,
     val blockAdsTrackers: Boolean = false,

@@ -120,7 +120,7 @@ object DnsServerDefaults {
             port = 443,
             role = DnsServerRole.FILTER,
             scheduleMode = DnsScheduleMode.FREE_TIME,
-            isEnabled = false,
+            isEnabled = true,
             isPreset = true,
             sortOrder = 2,
             createdAt = now,

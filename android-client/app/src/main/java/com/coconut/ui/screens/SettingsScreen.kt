@@ -268,28 +268,12 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                         compact = true
                     )
-                    if (state.isTailscaleInstalled) {
-                        LemonPillButton(
-                            text = if (state.isTailscaleVpnActive) "TS Off" else "TS On",
-                            onClick = { viewModel.toggleTailscaleVpn(!state.isTailscaleVpnActive) },
-                            variant = LemonPillVariant.SECONDARY,
-                            icon = Icons.Rounded.VpnKey,
-                            enabled = !state.isSwitchingTailscale,
-                            compact = true
-                        )
-                    }
                     Spacer(Modifier.weight(1f))
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(p.accent)
-                            .clickable(enabled = !state.isSyncing && !state.isSwitchingTailscale) {
-                                if (state.isTailscaleInstalled && !state.syncConnected) {
-                                    viewModel.syncViaTailscale(restoreDnsAfter = true)
-                                } else {
-                                    viewModel.syncNow()
-                                }
-                            }
+                            .clickable(enabled = !state.isSyncing) { viewModel.syncNow() }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)

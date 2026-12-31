@@ -254,7 +254,7 @@ fun SyncSettingsModal(
         )
         Spacer(Modifier.height(2.dp))
         Text(
-            text = "Connect Tailscale briefly to sync. Device: $clientId",
+            text = "Auto-syncs when connected · $clientId",
             fontFamily = CherryHostGrotesk,
             fontSize = 11.5.sp,
             color = p.textMuted,

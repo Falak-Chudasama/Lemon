@@ -450,17 +450,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         val url = syncManager.prefs.serverUrl.value
         if (SyncWorker.isTailscaleUrl(url) && !SyncWorker.isTailscaleConnected(ctx)) {
-            syncManager.prefs.setSyncState(connected = false, status = "Tailscale disconnected")
-            _state.update { it.copy(errorMessage = "Tailscale disconnected — tap TS On") }
+            syncManager.prefs.setSyncState(connected = false, status = "Offline · syncs automatically when connected")
             return
         }
         viewModelScope.launch {
             val ok = syncManager.syncNow()
-            _state.update {
-                it.copy(
-                    bannerMessage = if (ok) "Synced with Lemon server" else null,
-                    errorMessage = if (!ok) "Server unreachable — check Tailscale" else null
-                )
+            if (ok) {
+                _state.update { it.copy(bannerMessage = "Synced") }
             }
         }
     }
@@ -908,17 +904,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleDns(enable: Boolean) {
         viewModelScope.launch {
-            val ctx = getApplication<Application>()
-            if (enable && TailscaleController.isTailscaleVpnActive(ctx)) {
-                TailscaleController.disconnect(ctx)
-                var stillOn = true
-                repeat(10) {
-                    delay(300L)
-                    stillOn = TailscaleController.isTailscaleVpnActive(ctx)
-                    if (!stillOn) return@repeat
-                }
-                _state.update { it.copy(isTailscaleVpnActive = stillOn) }
-            }
             val allowed = coordinator.setManualDnsPreference(enable)
             if (!allowed) {
                 _state.update {
@@ -927,7 +912,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } else {
-                delay(350L)
+                delay(300L)
                 refresh()
             }
         }
