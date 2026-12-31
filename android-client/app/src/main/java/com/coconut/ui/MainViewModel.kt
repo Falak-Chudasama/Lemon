@@ -28,7 +28,9 @@ import com.coconut.security.AppLockManager
 import com.coconut.security.BiometricHelper
 import com.coconut.service.SnapAccessibilityService
 import com.coconut.sync.SyncManager
+import com.coconut.sync.TailscaleController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,6 +88,11 @@ data class MainUiState(
     val activeDnsMode: ActiveDnsProfileMode = ActiveDnsProfileMode.FREE_TIME,
     val effectiveSafeSearch: Boolean = false,
     val effectiveYoutubeRestricted: Boolean = false,
+    val effectiveBlockYoutubeShorts: Boolean = false,
+    // Tailscale VPN Control State
+    val isTailscaleInstalled: Boolean = false,
+    val isTailscaleVpnActive: Boolean = false,
+    val isSwitchingTailscale: Boolean = false,
     // Multi-DNS State
     val dnsServers: List<DnsServerEntity> = emptyList(),
     val activeServerIds: Set<String> = emptySet(),
@@ -217,20 +224,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Nightly DNS Schedule (mandatory Night Lock — always active inside window)
+        // Nightly DNS Schedule (FOREVER LOCKED to 11:00 PM – 6:00 AM, mandatory)
         viewModelScope.launch {
             repo.observeDnsSchedule().collect { schedule ->
-                val inside = schedule != null &&
-                        repo.scheduleManager.isInsideScheduleWindow(
-                            startHour = schedule.startHour,
-                            startMinute = schedule.startMinute,
-                            endHour = schedule.endHour,
-                            endMinute = schedule.endMinute
-                        )
                 _state.update {
                     it.copy(
                         dnsSchedule = schedule,
-                        isInsideNightSchedule = inside
+                        isInsideNightSchedule = DnsScheduleManager.isInsidePermanentNightLock()
                     )
                 }
             }
@@ -303,6 +303,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             coordinator.effectiveYoutubeRestricted.collectLatest { on ->
                 _state.update { it.copy(effectiveYoutubeRestricted = on) }
+            }
+        }
+        viewModelScope.launch {
+            coordinator.effectiveBlockYoutubeShorts.collectLatest { on ->
+                _state.update { it.copy(effectiveBlockYoutubeShorts = on) }
             }
         }
 
@@ -379,23 +384,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refresh() {
-        val schedule = _state.value.dnsSchedule
-        val inside = schedule != null &&
-                repo.scheduleManager.isInsideScheduleWindow(
-                    startHour = schedule.startHour,
-                    startMinute = schedule.startMinute,
-                    endHour = schedule.endHour,
-                    endMinute = schedule.endMinute
-                )
-
+        val ctx = getApplication<Application>()
         _state.update {
             it.copy(
                 isAccessibilityGranted = repo.isAccessibilityPermissionGranted(),
                 isVpnPrepared = repo.isVpnPermissionPrepared(),
                 isExactAlarmPermitted = repo.scheduleManager.canScheduleExactAlarms(),
                 isStrictModeActive = repo.strictModeManager.isStrictProtectionActive(),
-                isInsideNightSchedule = inside,
-                isAppLockEnabled = repo.appLockManager.isAppLockEnabled
+                isInsideNightSchedule = DnsScheduleManager.isInsidePermanentNightLock(),
+                isAppLockEnabled = repo.appLockManager.isAppLockEnabled,
+                isTailscaleInstalled = TailscaleController.isInstalled(ctx),
+                isTailscaleVpnActive = TailscaleController.isExternalVpnActive(ctx)
             )
         }
 
@@ -475,6 +474,128 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { syncManager.syncNow() }
     }
 
+    fun toggleTailscaleVpn(enable: Boolean) {
+        val ctx = getApplication<Application>()
+        if (!TailscaleController.isInstalled(ctx)) {
+            _state.update { it.copy(errorMessage = "Tailscale app is not installed") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isSwitchingTailscale = true) }
+            try {
+                if (enable) {
+                    val sent = TailscaleController.connect(ctx)
+                    if (!sent) {
+                        _state.update { it.copy(errorMessage = "Could not signal Tailscale") }
+                        return@launch
+                    }
+                    var connected = false
+                    repeat(16) {
+                        delay(500L)
+                        if (TailscaleController.isExternalVpnActive(ctx)) {
+                            connected = true
+                            return@repeat
+                        }
+                    }
+                    _state.update {
+                        it.copy(
+                            isTailscaleVpnActive = connected,
+                            bannerMessage = if (connected) "Tailscale connected (Lemon DNS paused)" else null,
+                            errorMessage = if (!connected) "Open Tailscale once to allow background toggle" else null
+                        )
+                    }
+                    if (connected) {
+                        delay(600L)
+                        syncManager.syncNow()
+                    }
+                } else {
+                    TailscaleController.disconnect(ctx)
+                    delay(800L)
+                    val stillOn = TailscaleController.isExternalVpnActive(ctx)
+                    _state.update { it.copy(isTailscaleVpnActive = stillOn) }
+                    if (!stillOn && coordinator.effectiveDnsDesired.value && repo.isVpnPermissionPrepared()) {
+                        coordinator.reconcile("tailscale_disconnected")
+                        _state.update { it.copy(bannerMessage = "Tailscale off · Lemon DNS resumed") }
+                    } else {
+                        _state.update { it.copy(bannerMessage = if (!stillOn) "Tailscale disconnected" else "Open Tailscale to disconnect") }
+                    }
+                }
+            } finally {
+                _state.update { it.copy(isSwitchingTailscale = false) }
+            }
+        }
+    }
+
+    fun syncViaTailscale(restoreDnsAfter: Boolean = true) {
+        val ctx = getApplication<Application>()
+        if (!TailscaleController.isInstalled(ctx)) {
+            _state.update { it.copy(errorMessage = "Tailscale app is not installed") }
+            return
+        }
+        if (_state.value.isSwitchingTailscale) return
+        viewModelScope.launch {
+            val shouldRestoreDns = restoreDnsAfter && coordinator.effectiveDnsDesired.value
+            _state.update { it.copy(isSwitchingTailscale = true, bannerMessage = "Connecting Tailscale to sync…") }
+            try {
+                if (!TailscaleController.isExternalVpnActive(ctx)) {
+                    TailscaleController.connect(ctx)
+                    var connected = false
+                    repeat(24) {
+                        delay(500L)
+                        if (TailscaleController.isExternalVpnActive(ctx)) {
+                            connected = true
+                            return@repeat
+                        }
+                    }
+                    if (!connected) {
+                        _state.update {
+                            it.copy(
+                                isTailscaleVpnActive = false,
+                                errorMessage = "Tailscale didn't connect — open Tailscale once"
+                            )
+                        }
+                        return@launch
+                    }
+                }
+                _state.update { it.copy(isTailscaleVpnActive = true) }
+                delay(700L)
+                val synced = syncManager.syncNow()
+
+                if (shouldRestoreDns) {
+                    TailscaleController.disconnect(ctx)
+                    delay(900L)
+                    _state.update { it.copy(isTailscaleVpnActive = TailscaleController.isExternalVpnActive(ctx)) }
+                    if (repo.isVpnPermissionPrepared()) {
+                        CoconutVpnService.start(ctx)
+                        coordinator.reconcile("tailscale_sync_restore")
+                    }
+                    _state.update {
+                        it.copy(
+                            bannerMessage = if (synced) "Synced & Lemon DNS restored" else null,
+                            errorMessage = if (!synced) "Sync failed — Lemon DNS restored" else null
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            bannerMessage = if (synced) "Synced with Lemon server" else null,
+                            errorMessage = if (!synced) "Server unreachable over Tailscale" else null
+                        )
+                    }
+                }
+            } finally {
+                _state.update { it.copy(isSwitchingTailscale = false) }
+            }
+        }
+    }
+
+    fun openTailscaleApp() {
+        val ctx = getApplication<Application>()
+        if (!TailscaleController.openApp(ctx)) {
+            _state.update { it.copy(errorMessage = "Tailscale app is not installed") }
+        }
+    }
+
     // --- MULTI-DNS SERVER ACTIONS ---
 
     fun upsertDnsServer(server: DnsServerEntity) {
@@ -522,11 +643,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateScheduleWindow(startHour: Int, startMinute: Int, endHour: Int, endMinute: Int) {
-        viewModelScope.launch {
-            repo.scheduleManager.updateScheduleWindow(startHour, startMinute, endHour, endMinute)
-            refresh()
-            val lbl = DnsScheduleManager.formatWindow12H(startHour, startMinute, endHour, endMinute)
-            _state.update { it.copy(bannerMessage = "Night lock set to $lbl") }
+        // Night Lock is permanently locked to 11:00 PM – 6:00 AM forever.
+        _state.update {
+            it.copy(bannerMessage = "Night Lock is permanently fixed to ${DnsScheduleManager.NIGHT_LOCK_WINDOW_LABEL}")
         }
     }
 
@@ -749,13 +868,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleDns(enable: Boolean) {
         viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            if (enable && TailscaleController.isExternalVpnActive(ctx)) {
+                TailscaleController.disconnect(ctx)
+                delay(700L)
+                _state.update { it.copy(isTailscaleVpnActive = TailscaleController.isExternalVpnActive(ctx)) }
+            }
             val allowed = coordinator.setManualDnsPreference(enable)
             if (!allowed) {
-                val s = _state.value.dnsSchedule
-                val lbl = DnsScheduleManager.formatWindow12H(s?.startHour ?: 23, s?.startMinute ?: 0, s?.endHour ?: 6, s?.endMinute ?: 0)
                 _state.update {
                     it.copy(
-                        errorMessage = "DNS locked ON during Night Lock ($lbl), Focus, or Quarantine"
+                        errorMessage = "DNS locked ON during Night Lock (${DnsScheduleManager.NIGHT_LOCK_WINDOW_LABEL}), Focus, or Quarantine"
                     )
                 }
             } else {
@@ -930,12 +1053,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoUpdate: Boolean? = null,
         wifiOnly: Boolean? = null,
         safeSearchEnabled: Boolean? = null,
-        youtubeRestrictedEnabled: Boolean? = null
+        youtubeRestrictedEnabled: Boolean? = null,
+        blockYoutubeShorts: Boolean? = null
     ) {
         viewModelScope.launch {
             repo.updateDnsConfiguration(
                 blockThreats, blockAdultContent, blockAds, autoUpdate, wifiOnly,
-                safeSearchEnabled, youtubeRestrictedEnabled
+                safeSearchEnabled, youtubeRestrictedEnabled, blockYoutubeShorts
             )
         }
     }

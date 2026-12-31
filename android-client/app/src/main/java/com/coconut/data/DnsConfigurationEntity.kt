@@ -28,7 +28,8 @@ data class DnsConfigurationEntity(
     val customUpstreamEndpoint: String = "",
     val upstreamProtocol: String = "SYSTEM", // "SYSTEM", "DOT", "DOH"
     val safeSearchEnabled: Boolean = false,
-    val youtubeRestrictedEnabled: Boolean = false
+    val youtubeRestrictedEnabled: Boolean = false,
+    val blockYoutubeShorts: Boolean = false
 )
 
 @Dao

@@ -26,6 +26,13 @@ class DnsScheduleManager(private val context: Context) {
         const val ACTION_SCHEDULE_BOUNDARY = "com.coconut.action.DNS_SCHEDULE_BOUNDARY"
         const val PENDING_INTENT_REQUEST_CODE = 4040
 
+        // Night Lock is PERMANENTLY FIXED to 11:00 PM – 6:00 AM forever.
+        const val NIGHT_LOCK_START_HOUR = 23
+        const val NIGHT_LOCK_START_MINUTE = 0
+        const val NIGHT_LOCK_END_HOUR = 6
+        const val NIGHT_LOCK_END_MINUTE = 0
+        const val NIGHT_LOCK_WINDOW_LABEL = "11:00 PM – 6:00 AM"
+
         fun formatTime12H(hour24: Int, minute: Int): String {
             val period = if (hour24 < 12) "AM" else "PM"
             val hour12 = when {
@@ -39,19 +46,26 @@ class DnsScheduleManager(private val context: Context) {
         fun formatWindow12H(startHour: Int, startMinute: Int, endHour: Int, endMinute: Int): String {
             return "${formatTime12H(startHour, startMinute)} – ${formatTime12H(endHour, endMinute)}"
         }
+
+        fun isInsidePermanentNightLock(calendar: Calendar = Calendar.getInstance()): Boolean {
+            val curMin = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
+            val startMin = NIGHT_LOCK_START_HOUR * 60 + NIGHT_LOCK_START_MINUTE
+            val endMin = NIGHT_LOCK_END_HOUR * 60 + NIGHT_LOCK_END_MINUTE
+            return curMin >= startMin || curMin < endMin
+        }
     }
 
     val scheduleFlow: Flow<DnsScheduleEntity?> = scheduleDao.getScheduleFlow()
 
     /**
-     * Determines whether the current local time falls inside the scheduled protection window.
+     * Determines whether the given local time falls inside the window.
      * Handles crossing midnight (e.g. 23:00 to 06:00).
      */
     fun isInsideScheduleWindow(
-        startHour: Int = 23,
-        startMinute: Int = 0,
-        endHour: Int = 6,
-        endMinute: Int = 0,
+        startHour: Int = NIGHT_LOCK_START_HOUR,
+        startMinute: Int = NIGHT_LOCK_START_MINUTE,
+        endHour: Int = NIGHT_LOCK_END_HOUR,
+        endMinute: Int = NIGHT_LOCK_END_MINUTE,
         calendar: Calendar = Calendar.getInstance()
     ): Boolean {
         val currentMinutes = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
@@ -68,13 +82,13 @@ class DnsScheduleManager(private val context: Context) {
     }
 
     /**
-     * Calculates the exact epoch milliseconds for the next transition boundary.
+     * Calculates the exact epoch milliseconds for the next Night Lock boundary (11:00 PM or 6:00 AM).
      */
     fun calculateNextBoundaryEpochMillis(
-        startHour: Int = 23,
-        startMinute: Int = 0,
-        endHour: Int = 6,
-        endMinute: Int = 0,
+        startHour: Int = NIGHT_LOCK_START_HOUR,
+        startMinute: Int = NIGHT_LOCK_START_MINUTE,
+        endHour: Int = NIGHT_LOCK_END_HOUR,
+        endMinute: Int = NIGHT_LOCK_END_MINUTE,
         nowCalendar: Calendar = Calendar.getInstance()
     ): Long {
         val isInside = isInsideScheduleWindow(startHour, startMinute, endHour, endMinute, nowCalendar)
@@ -120,19 +134,33 @@ class DnsScheduleManager(private val context: Context) {
     }
 
     suspend fun getScheduleOrDefault(): DnsScheduleEntity = withContext(Dispatchers.IO) {
-        scheduleDao.getSchedule() ?: DnsScheduleEntity(
-            startHour = 23,
-            startMinute = 0,
-            endHour = 6,
-            endMinute = 0,
+        val permanent = DnsScheduleEntity(
+            id = 1,
+            startHour = NIGHT_LOCK_START_HOUR,
+            startMinute = NIGHT_LOCK_START_MINUTE,
+            endHour = NIGHT_LOCK_END_HOUR,
+            endMinute = NIGHT_LOCK_END_MINUTE,
             enabled = true
-        ).also { scheduleDao.insertOrUpdate(it) }
+        )
+        val existing = scheduleDao.getSchedule()
+        if (existing == null || !existing.enabled ||
+            existing.startHour != NIGHT_LOCK_START_HOUR ||
+            existing.startMinute != NIGHT_LOCK_START_MINUTE ||
+            existing.endHour != NIGHT_LOCK_END_HOUR ||
+            existing.endMinute != NIGHT_LOCK_END_MINUTE
+        ) {
+            val healed = permanent.copy(lastEvaluatedAtEpochMillis = existing?.lastEvaluatedAtEpochMillis ?: 0L)
+            scheduleDao.insertOrUpdate(healed)
+            healed
+        } else {
+            existing
+        }
     }
 
     suspend fun isConfiguredWindowActive(): Boolean = withContext(Dispatchers.IO) {
-        val s = getScheduleOrDefault()
-        // Night Lock is permanently mandatory; never bypassable even if DB flag was toggled off
-        isInsideScheduleWindow(s.startHour, s.startMinute, s.endHour, s.endMinute)
+        getScheduleOrDefault()
+        // Night Lock is permanently locked to 11:00 PM – 6:00 AM
+        isInsidePermanentNightLock()
     }
 
     suspend fun updateScheduleWindow(
@@ -141,42 +169,30 @@ class DnsScheduleManager(private val context: Context) {
         endHour: Int,
         endMinute: Int
     ) = withContext(Dispatchers.IO) {
-        val updated = DnsScheduleEntity(
+        // Night Lock window is permanently immutable (11:00 PM – 6:00 AM).
+        val fixed = DnsScheduleEntity(
             id = 1,
-            enabled = true, // Night Lock is permanently enabled
-            startHour = startHour.coerceIn(0, 23),
-            startMinute = startMinute.coerceIn(0, 59),
-            endHour = endHour.coerceIn(0, 23),
-            endMinute = endMinute.coerceIn(0, 59),
+            enabled = true,
+            startHour = NIGHT_LOCK_START_HOUR,
+            startMinute = NIGHT_LOCK_START_MINUTE,
+            endHour = NIGHT_LOCK_END_HOUR,
+            endMinute = NIGHT_LOCK_END_MINUTE,
             lastEvaluatedAtEpochMillis = System.currentTimeMillis()
         )
-        scheduleDao.insertOrUpdate(updated)
-        SyncManager.getInstance(appContext).enqueueDnsSchedule(updated)
+        scheduleDao.insertOrUpdate(fixed)
+        SyncManager.getInstance(appContext).enqueueDnsSchedule(fixed)
         reconcileSchedule()
     }
 
-    /**
-     * Reconciles schedule enforcement state using the configured start/end window.
-     * Night Lock is permanently mandatory and always armed.
-     */
     suspend fun reconcileSchedule(enforceBoundary: Boolean = true): Boolean = withContext(Dispatchers.IO) {
-        var schedule = getScheduleOrDefault()
-        if (!schedule.enabled) {
-            schedule = schedule.copy(enabled = true)
-            scheduleDao.insertOrUpdate(schedule)
-        }
+        getScheduleOrDefault()
         val now = System.currentTimeMillis()
         scheduleDao.updateLastEvaluated(now)
 
-        val isInside = isInsideScheduleWindow(
-            startHour = schedule.startHour,
-            startMinute = schedule.startMinute,
-            endHour = schedule.endHour,
-            endMinute = schedule.endMinute
-        )
+        val isInside = isInsidePermanentNightLock()
 
         com.coconut.policy.LemonPolicyCoordinator.getInstance(appContext).reconcile("schedule_reconcile")
-        armNextAlarm(schedule.startHour, schedule.startMinute, schedule.endHour, schedule.endMinute)
+        armNextAlarm(NIGHT_LOCK_START_HOUR, NIGHT_LOCK_START_MINUTE, NIGHT_LOCK_END_HOUR, NIGHT_LOCK_END_MINUTE)
 
         DomainQueueManager(appContext).applyMaturedRequests()
         isInside
@@ -209,28 +225,18 @@ class DnsScheduleManager(private val context: Context) {
         }
     }
 
-    private fun cancelNextAlarm() {
-        val intent = Intent(appContext, DnsScheduleReceiver::class.java).apply {
-            action = ACTION_SCHEDULE_BOUNDARY
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            appContext,
-            PENDING_INTENT_REQUEST_CODE,
-            intent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pendingIntent != null) {
-            alarmManager.cancel(pendingIntent)
-            pendingIntent.cancel()
-        }
-    }
-
     suspend fun setScheduleEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
-        // Night Lock is permanently mandatory; always keep enabled = true
-        val current = getScheduleOrDefault()
-        val updated = current.copy(enabled = true, lastEvaluatedAtEpochMillis = System.currentTimeMillis())
-        scheduleDao.insertOrUpdate(updated)
-        SyncManager.getInstance(appContext).enqueueDnsSchedule(updated)
+        val fixed = DnsScheduleEntity(
+            id = 1,
+            enabled = true,
+            startHour = NIGHT_LOCK_START_HOUR,
+            startMinute = NIGHT_LOCK_START_MINUTE,
+            endHour = NIGHT_LOCK_END_HOUR,
+            endMinute = NIGHT_LOCK_END_MINUTE,
+            lastEvaluatedAtEpochMillis = System.currentTimeMillis()
+        )
+        scheduleDao.insertOrUpdate(fixed)
+        SyncManager.getInstance(appContext).enqueueDnsSchedule(fixed)
         reconcileSchedule()
     }
 }

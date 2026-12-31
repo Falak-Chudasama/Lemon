@@ -241,16 +241,8 @@ class CoconutVpnService : VpnService() {
     private fun isNightLockActiveNow(): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastNightCheckMs < 5_000L) return cachedNightActive
-        val s = currentSchedule
-        val startMin = (s?.startHour ?: 23) * 60 + (s?.startMinute ?: 0)
-        val endMin = (s?.endHour ?: 6) * 60 + (s?.endMinute ?: 0)
-        val cal = Calendar.getInstance()
-        val curMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        val active = when {
-            startMin > endMin -> curMin >= startMin || curMin < endMin
-            startMin < endMin -> curMin in startMin until endMin
-            else -> false
-        }
+        // Night Lock is permanently fixed to 11:00 PM – 6:00 AM forever
+        val active = DnsScheduleManager.isInsidePermanentNightLock()
         if (active != cachedNightActive) {
             cachedNightActive = active
             dnsCache.clear()

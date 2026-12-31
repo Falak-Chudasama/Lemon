@@ -1,6 +1,7 @@
 package com.coconut.dns
 
 import com.coconut.policy.LemonPolicyCoordinator
+import com.coconut.service.YouTubeShortsDetector
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -102,5 +103,28 @@ class SafeSearchAndScheduleTest {
         assertTrue("Night Lock remains mandatory after Focus ends", at1130pm.isMandatory)
         assertFalse("User must not be able to disable DNS during Night Lock", at1130pm.canUserDisableManual)
         assertEquals(listOf("NIGHT_SCHEDULE"), at1130pm.triggerReasons)
+    }
+
+    @Test
+    fun testYouTubeShortsUrlMatching() {
+        assertTrue(YouTubeShortsDetector.isShortsUrl("https://www.youtube.com/shorts/abc123"))
+        assertTrue(YouTubeShortsDetector.isShortsUrl("https://m.youtube.com/shorts/abc123?feature=share"))
+        assertTrue(YouTubeShortsDetector.isShortsUrl("youtube.com/shorts"))
+        assertTrue(YouTubeShortsDetector.isShortsUrl("m.youtube.com/shorts/"))
+        assertTrue(YouTubeShortsDetector.isShortsUrl("https://www.youtube-nocookie.com/shorts/xyz"))
+
+        assertFalse(YouTubeShortsDetector.isShortsUrl("https://www.youtube.com/watch?v=abc123"))
+        assertFalse(YouTubeShortsDetector.isShortsUrl("https://m.youtube.com/"))
+        assertFalse(YouTubeShortsDetector.isShortsUrl("https://youtube.com/results?search_query=shorts"))
+        assertFalse(YouTubeShortsDetector.isShortsUrl("https://example.com/shorts/123"))
+    }
+
+    @Test
+    fun testPermanentNightLockConstants() {
+        assertEquals(23, DnsScheduleManager.NIGHT_LOCK_START_HOUR)
+        assertEquals(0, DnsScheduleManager.NIGHT_LOCK_START_MINUTE)
+        assertEquals(6, DnsScheduleManager.NIGHT_LOCK_END_HOUR)
+        assertEquals(0, DnsScheduleManager.NIGHT_LOCK_END_MINUTE)
+        assertEquals("11:00 PM – 6:00 AM", DnsScheduleManager.NIGHT_LOCK_WINDOW_LABEL)
     }
 }

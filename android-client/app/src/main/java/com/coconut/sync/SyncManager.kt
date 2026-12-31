@@ -182,6 +182,7 @@ class SyncManager private constructor(context: Context) {
             put("upstream_protocol", JsonPrimitive(c.upstreamProtocol))
             put("safe_search_enabled", JsonPrimitive(c.safeSearchEnabled))
             put("youtube_restricted_enabled", JsonPrimitive(c.youtubeRestrictedEnabled))
+            put("block_youtube_shorts", JsonPrimitive(c.blockYoutubeShorts))
         }
     )
 
@@ -344,6 +345,7 @@ class SyncManager private constructor(context: Context) {
                 put("upstream_protocol", JsonPrimitive(c.upstreamProtocol))
                 put("safe_search_enabled", JsonPrimitive(c.safeSearchEnabled))
                 put("youtube_restricted_enabled", JsonPrimitive(c.youtubeRestrictedEnabled))
+                put("block_youtube_shorts", JsonPrimitive(c.blockYoutubeShorts))
             })
         }
         db.focusStateDao().get()?.let { f ->
@@ -502,6 +504,7 @@ class SyncManager private constructor(context: Context) {
                                     put("upstream_protocol", JsonPrimitive(c.upstreamProtocol))
                                     put("safe_search_enabled", JsonPrimitive(c.safeSearchEnabled))
                                     put("youtube_restricted_enabled", JsonPrimitive(c.youtubeRestrictedEnabled))
+                                    put("block_youtube_shorts", JsonPrimitive(c.blockYoutubeShorts))
                                 }),
                                 editedAtIso = nowIso,
                                 status = "pending"
@@ -700,16 +703,16 @@ class SyncManager private constructor(context: Context) {
             }
         }
 
-        // 4. DNS Schedule (editable window, default 11:00 PM – 6:00 AM, Night Lock always mandatory)
+        // 4. DNS Schedule — FOREVER FIXED to 11:00 PM – 6:00 AM (23:00–06:00), mandatory
         (snapshot["dns_schedule"] as? JsonObject)?.let { s ->
             db.dnsScheduleDao().insertOrUpdate(
                 DnsScheduleEntity(
                     id = 1,
                     enabled = true,
-                    startHour = s.intVal("start_hour") ?: 23,
-                    startMinute = s.intVal("start_minute") ?: 0,
-                    endHour = s.intVal("end_hour") ?: 6,
-                    endMinute = s.intVal("end_minute") ?: 0,
+                    startHour = 23,
+                    startMinute = 0,
+                    endHour = 6,
+                    endMinute = 0,
                     lastEvaluatedAtEpochMillis = s.longVal("last_evaluated_at_epoch_millis") ?: 0L
                 )
             )
@@ -735,7 +738,8 @@ class SyncManager private constructor(context: Context) {
                     customUpstreamEndpoint = c.str("custom_upstream_endpoint") ?: current.customUpstreamEndpoint,
                     upstreamProtocol = c.str("upstream_protocol") ?: current.upstreamProtocol,
                     safeSearchEnabled = c.boolVal("safe_search_enabled") ?: current.safeSearchEnabled,
-                    youtubeRestrictedEnabled = c.boolVal("youtube_restricted_enabled") ?: current.youtubeRestrictedEnabled
+                    youtubeRestrictedEnabled = c.boolVal("youtube_restricted_enabled") ?: current.youtubeRestrictedEnabled,
+                    blockYoutubeShorts = c.boolVal("block_youtube_shorts") ?: current.blockYoutubeShorts
                 )
             )
         }

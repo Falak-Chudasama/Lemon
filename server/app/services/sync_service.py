@@ -157,6 +157,7 @@ ENTITY_SPECS: Dict[str, Tuple[str, str, bool, List[str]]] = {
             "upstream_protocol",
             "safe_search_enabled",
             "youtube_restricted_enabled",
+            "block_youtube_shorts",
             "consensus_mode",
         ],
     ),

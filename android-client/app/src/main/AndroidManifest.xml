@@ -16,6 +16,11 @@
         android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"
         tools:ignore="ForegroundServicePermission" />
 
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+        <package android:name="com.google.android.youtube" />
+    </queries>
+
     <application
         android:name=".CoconutApplication"
         android:allowBackup="false"

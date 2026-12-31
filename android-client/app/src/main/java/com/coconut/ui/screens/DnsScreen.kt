@@ -1,7 +1,6 @@
 package com.coconut.ui.screens
 
 import android.app.Activity
-import android.app.TimePickerDialog
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +38,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -107,12 +107,7 @@ fun DnsScreen(viewModel: MainViewModel) {
         else viewModel.toggleDns(true)
     }
 
-    val schedule = state.dnsSchedule
-    val schedStartH = schedule?.startHour ?: 23
-    val schedStartM = schedule?.startMinute ?: 0
-    val schedEndH = schedule?.endHour ?: 6
-    val schedEndM = schedule?.endMinute ?: 0
-    val schedLabel = DnsScheduleManager.formatWindow12H(schedStartH, schedStartM, schedEndH, schedEndM)
+    val schedLabel = DnsScheduleManager.NIGHT_LOCK_WINDOW_LABEL
 
     val isStrictWindow = state.activeDnsMode != ActiveDnsProfileMode.FREE_TIME
     val isNightActive = state.activeDnsMode == ActiveDnsProfileMode.NIGHT
@@ -244,13 +239,24 @@ fun DnsScreen(viewModel: MainViewModel) {
                             maxLines = 2
                         )
                     }
-                    Spacer(Modifier.width(12.dp))
-                    LemonPillButton(
-                        text = "Resume",
-                        onClick = requestEnableDns,
-                        variant = LemonPillVariant.PRIMARY,
-                        compact = true
-                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+                        LemonPillButton(
+                            text = "Resume",
+                            onClick = requestEnableDns,
+                            variant = LemonPillVariant.PRIMARY,
+                            compact = true
+                        )
+                        if (state.isTailscaleInstalled) {
+                            LemonPillButton(
+                                text = if (state.isSwitchingTailscale) "Syncing" else "Sync & off",
+                                onClick = { viewModel.syncViaTailscale(restoreDnsAfter = true) },
+                                variant = LemonPillVariant.SECONDARY,
+                                enabled = !state.isSwitchingTailscale,
+                                compact = true
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -296,11 +302,62 @@ fun DnsScreen(viewModel: MainViewModel) {
                         )
                     }
                     LemonToggle(
-                        checked = state.effectiveDnsDesired,
-                        enabled = !isStrictWindow,
+                        checked = state.effectiveDnsDesired && !state.isTailscaleVpnActive,
+                        enabled = !isStrictWindow || state.isTailscaleVpnActive,
                         onCheckedChange = { enable ->
                             if (enable) requestEnableDns() else viewModel.toggleDns(false)
                         }
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                    thickness = 1.dp,
+                    color = p.border
+                )
+
+                // Row 1b: Tailscale VPN toggle (Android allows 1 VPN at a time — yields DNS slot)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    LemonIconWell(
+                        icon = Icons.Rounded.VpnKey,
+                        tint = if (state.isTailscaleVpnActive) p.info else p.textSecondary,
+                        background = if (state.isTailscaleVpnActive) p.infoSoft else p.iconButtonBg
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Tailscale VPN",
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = p.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                !state.isTailscaleInstalled -> "Tailscale app not installed"
+                                state.isSwitchingTailscale -> "Switching VPN slot…"
+                                state.isTailscaleVpnActive -> "Connected · pauses DNS while on"
+                                else -> "Tap to toggle (1 VPN limit)"
+                            },
+                            fontFamily = CherryHostGrotesk,
+                            fontSize = 12.sp,
+                            color = if (state.isTailscaleVpnActive) p.info else p.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    LemonToggle(
+                        checked = state.isTailscaleVpnActive,
+                        enabled = state.isTailscaleInstalled && !state.isSwitchingTailscale,
+                        onCheckedChange = { enable -> viewModel.toggleTailscaleVpn(enable) }
                     )
                 }
 
@@ -399,30 +456,11 @@ fun DnsScreen(viewModel: MainViewModel) {
                     color = p.border
                 )
 
-                // Row 3: Night Lock (mandatory, 12H, NO toggle option)
+                // Row 3: Night Lock — FOREVER FIXED to 11:00 PM – 6:00 AM (non-editable, no toggle)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 60.dp)
-                        .clickable {
-                            TimePickerDialog(
-                                context,
-                                { _, sh, sm ->
-                                    TimePickerDialog(
-                                        context,
-                                        { _, eh, em ->
-                                            viewModel.updateScheduleWindow(sh, sm, eh, em)
-                                        },
-                                        schedEndH,
-                                        schedEndM,
-                                        false
-                                    ).show()
-                                },
-                                schedStartH,
-                                schedStartM,
-                                false
-                            ).show()
-                        }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -443,7 +481,7 @@ fun DnsScreen(viewModel: MainViewModel) {
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "$schedLabel · edit",
+                            text = "$schedLabel · locked forever",
                             fontFamily = CherryHostGrotesk,
                             fontSize = 12.sp,
                             color = p.textMuted,
@@ -692,6 +730,15 @@ fun DnsScreen(viewModel: MainViewModel) {
                         checked = state.effectiveYoutubeRestricted,
                         locked = isStrictWindow,
                         onCheckedChange = { viewModel.updateDnsConfiguration(youtubeRestrictedEnabled = it) }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(start = 62.dp, end = 16.dp), thickness = 1.dp, color = p.border)
+                    BlocklistRow(
+                        icon = Icons.Rounded.Block,
+                        title = "YouTube Shorts",
+                        subtitle = if (isStrictWindow) "Forced on · app & web browsers" else "Blocks Shorts in app & browsers",
+                        checked = state.effectiveBlockYoutubeShorts,
+                        locked = isStrictWindow,
+                        onCheckedChange = { viewModel.updateDnsConfiguration(blockYoutubeShorts = it) }
                     )
                 }
             }

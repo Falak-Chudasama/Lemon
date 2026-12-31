@@ -76,6 +76,9 @@ class LemonPolicyCoordinator(private val context: Context) {
     private val _effectiveYoutubeRestricted = MutableStateFlow(false)
     val effectiveYoutubeRestricted: StateFlow<Boolean> = _effectiveYoutubeRestricted.asStateFlow()
 
+    private val _effectiveBlockYoutubeShorts = MutableStateFlow(false)
+    val effectiveBlockYoutubeShorts: StateFlow<Boolean> = _effectiveBlockYoutubeShorts.asStateFlow()
+
     private val _lastVerifiedEpochMillis = MutableStateFlow(0L)
     val lastVerifiedEpochMillis: StateFlow<Long> = _lastVerifiedEpochMillis.asStateFlow()
 
@@ -151,9 +154,10 @@ class LemonPolicyCoordinator(private val context: Context) {
             val focusActive = FocusModeManager.getInstance(appContext).isFocusActive.value
             val isStrictWindow = nightActive || quarantineActive || focusActive
 
-            // SafeSearch & YouTube Restricted are ALWAYS forced ON during Focus Mode, Night Lock, or Quarantine
+            // SafeSearch, YouTube Restricted, and YouTube Shorts blocking are ALWAYS forced ON during Focus Mode, Night Lock, or Quarantine
             _effectiveSafeSearch.value = config.safeSearchEnabled || isStrictWindow
             _effectiveYoutubeRestricted.value = config.youtubeRestrictedEnabled || isStrictWindow
+            _effectiveBlockYoutubeShorts.value = config.blockYoutubeShorts || isStrictWindow
 
             // Priority order guarantees NO loophole when Focus Mode expires during Night Lock (e.g. 11:30 PM)
             _activeProfileMode.value = when {

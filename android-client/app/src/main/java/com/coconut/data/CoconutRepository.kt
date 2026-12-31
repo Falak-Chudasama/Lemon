@@ -284,7 +284,8 @@ class CoconutRepository(context: Context) {
         autoUpdate: Boolean? = null,
         wifiOnly: Boolean? = null,
         safeSearchEnabled: Boolean? = null,
-        youtubeRestrictedEnabled: Boolean? = null
+        youtubeRestrictedEnabled: Boolean? = null,
+        blockYoutubeShorts: Boolean? = null
     ) = withContext(Dispatchers.IO) {
         val current = dnsConfigDao.getConfiguration() ?: DnsConfigurationEntity()
         val updated = current.copy(
@@ -294,7 +295,8 @@ class CoconutRepository(context: Context) {
             autoUpdate = autoUpdate ?: current.autoUpdate,
             wifiOnly = wifiOnly ?: current.wifiOnly,
             safeSearchEnabled = safeSearchEnabled ?: current.safeSearchEnabled,
-            youtubeRestrictedEnabled = youtubeRestrictedEnabled ?: current.youtubeRestrictedEnabled
+            youtubeRestrictedEnabled = youtubeRestrictedEnabled ?: current.youtubeRestrictedEnabled,
+            blockYoutubeShorts = blockYoutubeShorts ?: current.blockYoutubeShorts
         )
         dnsConfigDao.insertOrUpdate(updated)
         syncManager.enqueueDnsConfig(updated)

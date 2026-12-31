@@ -19,6 +19,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.coconut.R
 import com.coconut.data.AppDatabase
+import com.coconut.dns.DnsScheduleManager
+import com.coconut.policy.LemonPolicyCoordinator
 import com.coconut.ui.BlockedAppActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,10 +54,15 @@ class SnapAccessibilityService : AccessibilityService() {
     private var activeOverlayView: View? = null
     private var lastBlockedPackage: String? = null
     private var lastBlockedTime: Long = 0L
+    @Volatile private var effectiveBlockYoutubeShorts: Boolean = false
+    private var lastShortsScanTime: Long = 0L
+    private var lastShortsBackTime: Long = 0L
 
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "coconut_snap_enforcement"
         private const val NOTIFICATION_RATE_LIMIT_MS = 10_000L // 10 seconds per package
+        private const val SHORTS_SCAN_DEBOUNCE_MS = 220L
+        private const val SHORTS_BACK_COOLDOWN_MS = 650L
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning = _isRunning.asStateFlow()
@@ -84,6 +91,13 @@ class SnapAccessibilityService : AccessibilityService() {
                 // Reactive observation keeps Quarantine app restriction active
             }
         }
+
+        // Synchronize effective YouTube Shorts block state (forced ON during Focus / Night Lock / Quarantine)
+        serviceScope.launch(Dispatchers.IO) {
+            LemonPolicyCoordinator.getInstance(applicationContext).effectiveBlockYoutubeShorts.collectLatest { on ->
+                effectiveBlockYoutubeShorts = on
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -99,28 +113,80 @@ class SnapAccessibilityService : AccessibilityService() {
         }
 
         val eventType = event.eventType
-        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+
+        // 1. Snapped / Quarantined app blocking (window state transitions)
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
-            return
+            val isSnapped = snappedPackages.contains(eventPackage)
+            val isQuarantined = com.coconut.policy.QuarantineManager.getInstance(applicationContext).isAppQuarantined(eventPackage)
+
+            if (isSnapped || isQuarantined) {
+                handleSnappedPackageForeground(eventPackage, isQuarantined = isQuarantined)
+                return
+            }
+
+            if (eventPackage != lastBlockedPackage) {
+                lastBlockedPackage = null
+            }
+            removeOverlayIfPresent()
         }
 
-        // Deterministic Snap or Quarantine enforcement
-        val isSnapped = snappedPackages.contains(eventPackage)
-        val isQuarantined = com.coconut.policy.QuarantineManager.getInstance(applicationContext).isAppQuarantined(eventPackage)
+        // 2. YouTube Shorts blocking (native YouTube app + mobile web browsers)
+        // Always enforced during permanent 11:00 PM – 6:00 AM Night Lock, Focus Mode, Quarantine, or user toggle.
+        if (YouTubeShortsDetector.isRelevantPackage(eventPackage)) {
+            val blockShorts = effectiveBlockYoutubeShorts || DnsScheduleManager.isInsidePermanentNightLock()
+            if (blockShorts && (
+                    eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                    eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                    eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                )
+            ) {
+                maybeBlockYouTubeShorts(eventPackage)
+            }
+        }
+    }
 
-        if (isSnapped || isQuarantined) {
-            handleSnappedPackageForeground(eventPackage, isQuarantined = isQuarantined)
-            return
+    private fun maybeBlockYouTubeShorts(packageName: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastShortsScanTime < SHORTS_SCAN_DEBOUNCE_MS) return
+        if (now - lastShortsBackTime < SHORTS_BACK_COOLDOWN_MS) return
+        lastShortsScanTime = now
+
+        val root = rootInActiveWindow ?: return
+        val onShorts = if (packageName == YouTubeShortsDetector.YOUTUBE_PACKAGE) {
+            YouTubeShortsDetector.isNativeYoutubeOnShorts(root)
+        } else {
+            YouTubeShortsDetector.isBrowserOnShorts(packageName, root)
         }
 
-        // When a permitted app or launcher is in foreground, reset blocked package tracker
-        if (eventPackage != lastBlockedPackage) {
-            lastBlockedPackage = null
+        if (onShorts) {
+            lastShortsBackTime = now
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            postShortsBlockedNotification(packageName)
         }
+    }
 
-        // Dismiss any lingering overlay when permitted app is in foreground
-        removeOverlayIfPresent()
+    private fun postShortsBlockedNotification(packageName: String) {
+        val now = SystemClock.elapsedRealtime()
+        val key = "yt_shorts_$packageName"
+        val lastTime = lastNotificationTime[key] ?: 0L
+        if (now - lastTime < NOTIFICATION_RATE_LIMIT_MS) return
+        lastNotificationTime[key] = now
+
+        val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_app_icon)
+            .setContentTitle("Lemon · Shorts Blocked")
+            .setContentText("YouTube Shorts blocked to keep you focused.")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .build()
+
+        try {
+            notificationManager.notify(3999, notification)
+        } catch (_: SecurityException) {}
     }
 
     private fun handleSnappedPackageForeground(packageName: String, isQuarantined: Boolean = false) {
