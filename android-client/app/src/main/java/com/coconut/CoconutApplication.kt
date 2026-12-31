@@ -29,19 +29,33 @@ class CoconutApplication : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var debounceSyncJob: Job? = null
-    private val activeVpnNetworks = ConcurrentHashMap.newKeySet<Network>()
+    private val activeTailscaleNetworks = ConcurrentHashMap.newKeySet<Network>()
     @Volatile private var lastResumeSyncAtMs = 0L
 
     fun triggerInstantSync(delayMs: Long = 300L, respectCooldown: Boolean = false) {
         if (respectCooldown) {
             val now = System.currentTimeMillis()
-            if (now - lastResumeSyncAtMs < 15_000L) return
+            if (now - lastResumeSyncAtMs < 10_000L) return
             lastResumeSyncAtMs = now
         }
         debounceSyncJob?.cancel()
         debounceSyncJob = appScope.launch {
             if (delayMs > 0L) delay(delayMs)
-            syncManager.syncNow()
+            if (!SyncWorker.isTailscaleUrl(syncManager.prefs.serverUrl.value) ||
+                SyncWorker.isTailscaleConnected(this@CoconutApplication)
+            ) {
+                syncManager.syncNow()
+            } else {
+                syncManager.prefs.setSyncState(connected = false, status = "Tailscale disconnected")
+            }
+        }
+    }
+
+    private fun isLemonLocalVpn(cm: ConnectivityManager, network: Network): Boolean {
+        val lp = cm.getLinkProperties(network) ?: return false
+        return lp.linkAddresses.any { la ->
+            val ip = la.address?.hostAddress
+            ip == "10.255.0.1" || ip == "fd00::1"
         }
     }
 
@@ -50,33 +64,38 @@ class CoconutApplication : Application() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val caps = cm.getNetworkCapabilities(network)
-                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
-                    if (activeVpnNetworks.add(network)) {
-                        triggerInstantSync(delayMs = 900L)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
+                    !isLemonLocalVpn(cm, network)
+                ) {
+                    if (activeTailscaleNetworks.add(network)) {
+                        triggerInstantSync(delayMs = 400L)
+                        SyncWorker.enqueueImmediate(this@CoconutApplication, syncManager.prefs.serverUrl.value)
                     }
                 }
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                    // Only fire ONCE on VPN connect transition (Cherry-parity; avoids signal-spam!)
-                    if (activeVpnNetworks.add(network)) {
-                        triggerInstantSync(delayMs = 700L)
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    !isLemonLocalVpn(cm, network)
+                ) {
+                    if (activeTailscaleNetworks.add(network)) {
+                        triggerInstantSync(delayMs = 400L)
+                        SyncWorker.enqueueImmediate(this@CoconutApplication, syncManager.prefs.serverUrl.value)
                     }
                 } else {
-                    activeVpnNetworks.remove(network)
+                    activeTailscaleNetworks.remove(network)
                 }
             }
 
             override fun onLost(network: Network) {
-                val removed = activeVpnNetworks.remove(network)
-                if (removed && activeVpnNetworks.isEmpty()) {
+                val removed = activeTailscaleNetworks.remove(network)
+                if (removed && activeTailscaleNetworks.isEmpty()) {
                     syncManager.prefs.setSyncState(connected = false, status = "Tailscale disconnected")
+                    SyncWorker.enqueueWhenTailscaleConnected(this@CoconutApplication, syncManager.prefs.serverUrl.value)
                 }
             }
         }
         runCatching { cm.registerDefaultNetworkCallback(callback) }
-        // Explicitly watch VPN transport (Tailscale often does not advertise NET_CAPABILITY_INTERNET)
         runCatching {
             val vpnRequest = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
@@ -91,15 +110,19 @@ class CoconutApplication : Application() {
 
         LemonNotificationManager.initializeChannels(this)
 
-        // Cherry-parity Tailscale sync listeners
         SyncWorker.schedulePeriodic(this)
+        SyncWorker.enqueueWhenTailscaleConnected(this, syncManager.prefs.serverUrl.value)
         registerNetworkCallbacks()
 
         appScope.launch {
             FocusModeManager.getInstance(this@CoconutApplication)
             QuarantineManager.getInstance(this@CoconutApplication).reconcile()
             LemonPolicyCoordinator.getInstance(this@CoconutApplication).reconcile("application_start")
-            syncManager.syncNow()
+            if (!SyncWorker.isTailscaleUrl(syncManager.prefs.serverUrl.value) ||
+                SyncWorker.isTailscaleConnected(this@CoconutApplication)
+            ) {
+                syncManager.syncNow()
+            }
         }
 
         try {

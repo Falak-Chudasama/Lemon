@@ -94,9 +94,9 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val syncRotation = if (state.isSyncing) {
         rememberInfiniteTransition(label = "settingsSyncSpin").animateFloat(
             initialValue = 0f,
-            targetValue = 360f,
+            targetValue = -360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = LinearEasing),
+                animation = tween(850, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "settingsSyncAngle"

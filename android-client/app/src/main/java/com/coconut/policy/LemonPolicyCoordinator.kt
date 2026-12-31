@@ -176,22 +176,25 @@ class LemonPolicyCoordinator(private val context: Context) {
                 if (prepareIntent != null) {
                     val wasRevoked = _vpnRuntimeState.value == VpnRuntimeState.REVOKED
                     _vpnRuntimeState.value = VpnRuntimeState.REVOKED
-                    // Avoid spamming revoke notifications on every Tailscale sync tick
-                    if (!wasRevoked && reason != "sync_snapshot") {
+                    if (!wasRevoked && reason != "sync_snapshot" && reason != "tailscale_connect") {
                         LemonNotificationManager.notifyVpnRevoked(appContext)
                     }
                     return@withLock VpnRuntimeState.REVOKED
                 }
 
-                if (_vpnRuntimeState.value != VpnRuntimeState.PROTECTED &&
-                    _vpnRuntimeState.value != VpnRuntimeState.RUNNING &&
-                    _vpnRuntimeState.value != VpnRuntimeState.STARTING
-                ) {
+                // Ground-truth check: NEVER get stuck in STARTING / RUNNING / REVOKED when the tunnel isn't actually up!
+                val actuallyRunning = CoconutVpnService.isVpnRunning.value
+                val forceStart = reason == "manual_user_toggle" ||
+                    reason == "tailscale_disconnected" ||
+                    reason == "tailscale_sync_restore"
+                if (actuallyRunning) {
+                    _vpnRuntimeState.value = VpnRuntimeState.PROTECTED
+                } else if (forceStart || _vpnRuntimeState.value != VpnRuntimeState.STARTING) {
                     _vpnRuntimeState.value = VpnRuntimeState.STARTING
                     CoconutVpnService.start(appContext)
                 }
             } else {
-                if (_vpnRuntimeState.value != VpnRuntimeState.DISABLED) {
+                if (_vpnRuntimeState.value != VpnRuntimeState.DISABLED || CoconutVpnService.isVpnRunning.value) {
                     CoconutVpnService.stop(appContext)
                     _vpnRuntimeState.value = VpnRuntimeState.DISABLED
                     recoveryAttempts = 0
@@ -247,8 +250,11 @@ class LemonPolicyCoordinator(private val context: Context) {
                     severity = "INFO"
                 )
             )
-            // Immediately check sync in case Tailscale just came online
-            SyncManager.getInstance(appContext).syncNow()
+            // Wait briefly for Tailscale tunnel handshake before triggering instant sync
+            delay(400L)
+            if (com.coconut.sync.SyncWorker.isTailscaleConnected(appContext)) {
+                SyncManager.getInstance(appContext).syncNow()
+            }
         }
     }
 

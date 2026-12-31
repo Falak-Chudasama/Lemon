@@ -3,20 +3,21 @@ package com.coconut.sync
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import com.coconut.dns.CoconutVpnService
 
 /**
- * Controls the official Tailscale Android client (com.tailscale.ipn) via its exported
- * automation broadcast intents (IPNReceiver: CONNECT_VPN / DISCONNECT_VPN).
+ * Controls the official Tailscale Android client (com.tailscale.ipn).
  *
- * Note: Android allows only one active VpnService per user profile at a time.
- * Connecting Tailscale cleanly pauses Lemon's local DNS VPN, and disconnecting Tailscale
- * allows Lemon to immediately restore DNS filtering.
+ * Uses Tailscale's exported transparent trampoline Activity (`AutomationActivity`) FIRST,
+ * because modern Android (12–16) / Samsung One UI reliably wakes a stopped app via Activity
+ * launch, whereas background broadcasts to IPNReceiver are frequently dropped.
+ * Falls back to `IPNReceiver` broadcast on older Tailscale versions that lack AutomationActivity.
+ *
+ * Android allows only one active VpnService per user profile at a time.
  */
 object TailscaleController {
     const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
+    private const val TAILSCALE_AUTOMATION_ACTIVITY = "com.tailscale.ipn.AutomationActivity"
     private const val TAILSCALE_RECEIVER = "com.tailscale.ipn.IPNReceiver"
     const val ACTION_CONNECT_VPN = "com.tailscale.ipn.CONNECT_VPN"
     const val ACTION_DISCONNECT_VPN = "com.tailscale.ipn.DISCONNECT_VPN"
@@ -29,17 +30,16 @@ object TailscaleController {
     }
 
     /**
-     * Returns true when a VPN transport OTHER than Lemon's local DNS VPN is active
-     * (in practice Tailscale when toggling from Lemon).
+     * Exact Tailscale tunnel detection (matches Cherry's SyncWorker).
+     * Never falsely reports Lemon's own local DNS TUN (10.255.0.1 / fd00::1) as Tailscale.
      */
-    fun isExternalVpnActive(context: Context): Boolean {
+    fun isTailscaleVpnActive(context: Context): Boolean {
         if (CoconutVpnService.isVpnRunning.value) return false
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        @Suppress("DEPRECATION")
-        return cm.allNetworks.any { net ->
-            cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-        }
+        return SyncWorker.isTailscaleConnected(context)
     }
+
+    /** Kept as alias for callers referencing external VPN check. */
+    fun isExternalVpnActive(context: Context): Boolean = isTailscaleVpnActive(context)
 
     fun connect(context: Context): Boolean {
         if (!isInstalled(context)) return false
@@ -61,13 +61,26 @@ object TailscaleController {
     }
 
     private fun sendAction(context: Context, action: String): Boolean {
+        // 1. Primary: Tailscale's transparent AutomationActivity trampoline (wakes stopped app on Android 12–16 / One UI)
+        val launchedActivity = runCatching {
+            val activityIntent = Intent(action).apply {
+                setPackage(TAILSCALE_PACKAGE)
+                component = ComponentName(TAILSCALE_PACKAGE, TAILSCALE_AUTOMATION_ACTIVITY)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            }
+            context.startActivity(activityIntent)
+            true
+        }.getOrDefault(false)
+        if (launchedActivity) return true
+
+        // 2. Fallback: Legacy IPNReceiver broadcast for older Tailscale builds
         return runCatching {
-            val intent = Intent(action).apply {
+            val broadcastIntent = Intent(action).apply {
                 setPackage(TAILSCALE_PACKAGE)
                 component = ComponentName(TAILSCALE_PACKAGE, TAILSCALE_RECEIVER)
                 addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             }
-            context.sendBroadcast(intent)
+            context.sendBroadcast(broadcastIntent)
             true
         }.getOrDefault(false)
     }

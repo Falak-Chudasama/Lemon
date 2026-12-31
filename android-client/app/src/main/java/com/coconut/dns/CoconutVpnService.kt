@@ -270,7 +270,7 @@ class CoconutVpnService : VpnService() {
     }
 
     private fun startVpnInternal() {
-        if (_isVpnRunning.value) return
+        if (_isVpnRunning.value && vpnInterface != null) return
 
         val notification = buildForegroundNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

@@ -186,7 +186,7 @@ fun DnsScreen(viewModel: MainViewModel) {
                         tint = shieldTint,
                         wellBg = shieldBg,
                         onClick = {
-                            if (state.effectiveDnsDesired && !isRevoked) viewModel.toggleDns(false)
+                            if ((isProtected || isStarting) && !isRevoked) viewModel.toggleDns(false)
                             else requestEnableDns()
                         }
                     ),
@@ -302,8 +302,8 @@ fun DnsScreen(viewModel: MainViewModel) {
                         )
                     }
                     LemonToggle(
-                        checked = state.effectiveDnsDesired && !state.isTailscaleVpnActive,
-                        enabled = !isStrictWindow || state.isTailscaleVpnActive,
+                        checked = isProtected || isStarting,
+                        enabled = !isStrictWindow || (!isProtected && !isStarting),
                         onCheckedChange = { enable ->
                             if (enable) requestEnableDns() else viewModel.toggleDns(false)
                         }

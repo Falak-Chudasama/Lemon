@@ -378,6 +378,11 @@ class SyncManager private constructor(context: Context) {
 
     suspend fun syncNow(): Boolean = syncMutex.withLock {
         val baseUrl = prefs.serverUrl.value
+        // Cherry-parity instant fast-fail (<2ms) when Tailscale VPN is not connected — no 8s timeout stalls!
+        if (SyncWorker.isTailscaleUrl(baseUrl) && !SyncWorker.isTailscaleConnected(appContext)) {
+            prefs.setSyncState(connected = false, status = "Tailscale disconnected")
+            return false
+        }
         prefs.setSyncing(true)
         try {
             // If upgrading an existing device with local data & never backed up yet, seed outbox first
@@ -559,9 +564,11 @@ class SyncManager private constructor(context: Context) {
 
             val pending = db.outboxDao().getPending()
             var out = client.pushAndPull(baseUrl, prefs.clientId, pending, includeSnapshot = true)
-            if (out is SyncOutcome.Offline) {
-                // Brief retry for fresh Tailscale tunnel handshake before marking disconnected
-                delay(700L)
+            if (out is SyncOutcome.Offline &&
+                (!SyncWorker.isTailscaleUrl(baseUrl) || SyncWorker.isTailscaleConnected(appContext))
+            ) {
+                // Single quick retry for fresh WireGuard handshake
+                delay(300L)
                 out = client.pushAndPull(baseUrl, prefs.clientId, pending, includeSnapshot = true)
             }
 

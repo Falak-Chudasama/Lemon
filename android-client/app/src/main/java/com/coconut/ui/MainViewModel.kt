@@ -28,6 +28,7 @@ import com.coconut.security.AppLockManager
 import com.coconut.security.BiometricHelper
 import com.coconut.service.SnapAccessibilityService
 import com.coconut.sync.SyncManager
+import com.coconut.sync.SyncWorker
 import com.coconut.sync.TailscaleController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -446,12 +447,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- TAILSCALE SYNC ACTIONS ---
 
     fun syncNow() {
+        val ctx = getApplication<Application>()
+        val url = syncManager.prefs.serverUrl.value
+        if (SyncWorker.isTailscaleUrl(url) && !SyncWorker.isTailscaleConnected(ctx)) {
+            syncManager.prefs.setSyncState(connected = false, status = "Tailscale disconnected")
+            _state.update { it.copy(errorMessage = "Tailscale disconnected — tap TS On") }
+            return
+        }
         viewModelScope.launch {
             val ok = syncManager.syncNow()
             _state.update {
                 it.copy(
                     bannerMessage = if (ok) "Synced with Lemon server" else null,
-                    errorMessage = if (!ok) "Server unreachable — connect Tailscale" else null
+                    errorMessage = if (!ok) "Server unreachable — check Tailscale" else null
                 )
             }
         }
@@ -480,7 +488,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(errorMessage = "Tailscale app is not installed") }
             return
         }
+        if (_state.value.isSwitchingTailscale) return
         viewModelScope.launch {
+            val hadLemonDns = CoconutVpnService.isVpnRunning.value || coordinator.effectiveDnsDesired.value
             _state.update { it.copy(isSwitchingTailscale = true) }
             try {
                 if (enable) {
@@ -490,37 +500,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
                     var connected = false
-                    repeat(16) {
-                        delay(500L)
-                        if (TailscaleController.isExternalVpnActive(ctx)) {
+                    repeat(20) {
+                        delay(400L)
+                        if (TailscaleController.isTailscaleVpnActive(ctx)) {
                             connected = true
                             return@repeat
                         }
                     }
+                    if (!connected) {
+                        // Never leave both VPNs OFF if Tailscale failed to start
+                        if (hadLemonDns && repo.isVpnPermissionPrepared()) {
+                            coordinator.reconcile("tailscale_disconnected")
+                        }
+                        _state.update {
+                            it.copy(
+                                isTailscaleVpnActive = false,
+                                errorMessage = "Tailscale didn't start — open Tailscale once to allow toggle"
+                            )
+                        }
+                        return@launch
+                    }
                     _state.update {
                         it.copy(
-                            isTailscaleVpnActive = connected,
-                            bannerMessage = if (connected) "Tailscale connected (Lemon DNS paused)" else null,
-                            errorMessage = if (!connected) "Open Tailscale once to allow background toggle" else null
+                            isTailscaleVpnActive = true,
+                            bannerMessage = "Tailscale connected · syncing…"
                         )
                     }
-                    if (connected) {
-                        delay(600L)
-                        syncManager.syncNow()
+                    delay(450L)
+                    val synced = syncManager.syncNow()
+                    if (synced) {
+                        _state.update { it.copy(bannerMessage = "Tailscale connected & synced") }
                     }
                 } else {
                     TailscaleController.disconnect(ctx)
-                    delay(800L)
-                    val stillOn = TailscaleController.isExternalVpnActive(ctx)
+                    var stillOn = TailscaleController.isTailscaleVpnActive(ctx)
+                    repeat(10) {
+                        if (!stillOn) return@repeat
+                        delay(300L)
+                        stillOn = TailscaleController.isTailscaleVpnActive(ctx)
+                    }
                     _state.update { it.copy(isTailscaleVpnActive = stillOn) }
                     if (!stillOn && coordinator.effectiveDnsDesired.value && repo.isVpnPermissionPrepared()) {
                         coordinator.reconcile("tailscale_disconnected")
+                        delay(400L)
                         _state.update { it.copy(bannerMessage = "Tailscale off · Lemon DNS resumed") }
+                    } else if (!stillOn) {
+                        _state.update { it.copy(bannerMessage = "Tailscale disconnected") }
                     } else {
-                        _state.update { it.copy(bannerMessage = if (!stillOn) "Tailscale disconnected" else "Open Tailscale to disconnect") }
+                        _state.update { it.copy(errorMessage = "Open Tailscale to disconnect") }
                     }
                 }
             } finally {
+                refresh()
                 _state.update { it.copy(isSwitchingTailscale = false) }
             }
         }
@@ -534,20 +565,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (_state.value.isSwitchingTailscale) return
         viewModelScope.launch {
-            val shouldRestoreDns = restoreDnsAfter && coordinator.effectiveDnsDesired.value
+            val shouldRestoreDns = restoreDnsAfter && (coordinator.effectiveDnsDesired.value || CoconutVpnService.isVpnRunning.value)
             _state.update { it.copy(isSwitchingTailscale = true, bannerMessage = "Connecting Tailscale to sync…") }
             try {
-                if (!TailscaleController.isExternalVpnActive(ctx)) {
+                if (!TailscaleController.isTailscaleVpnActive(ctx)) {
                     TailscaleController.connect(ctx)
                     var connected = false
                     repeat(24) {
-                        delay(500L)
-                        if (TailscaleController.isExternalVpnActive(ctx)) {
+                        delay(400L)
+                        if (TailscaleController.isTailscaleVpnActive(ctx)) {
                             connected = true
                             return@repeat
                         }
                     }
                     if (!connected) {
+                        if (shouldRestoreDns && repo.isVpnPermissionPrepared()) {
+                            coordinator.reconcile("tailscale_sync_restore")
+                        }
                         _state.update {
                             it.copy(
                                 isTailscaleVpnActive = false,
@@ -558,16 +592,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 _state.update { it.copy(isTailscaleVpnActive = true) }
-                delay(700L)
+                delay(450L)
                 val synced = syncManager.syncNow()
 
                 if (shouldRestoreDns) {
                     TailscaleController.disconnect(ctx)
-                    delay(900L)
-                    _state.update { it.copy(isTailscaleVpnActive = TailscaleController.isExternalVpnActive(ctx)) }
-                    if (repo.isVpnPermissionPrepared()) {
-                        CoconutVpnService.start(ctx)
+                    var stillOn = TailscaleController.isTailscaleVpnActive(ctx)
+                    repeat(10) {
+                        if (!stillOn) return@repeat
+                        delay(300L)
+                        stillOn = TailscaleController.isTailscaleVpnActive(ctx)
+                    }
+                    _state.update { it.copy(isTailscaleVpnActive = stillOn) }
+                    if (!stillOn && repo.isVpnPermissionPrepared()) {
                         coordinator.reconcile("tailscale_sync_restore")
+                        delay(400L)
                     }
                     _state.update {
                         it.copy(
@@ -584,6 +623,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } finally {
+                refresh()
                 _state.update { it.copy(isSwitchingTailscale = false) }
             }
         }
@@ -869,10 +909,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleDns(enable: Boolean) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
-            if (enable && TailscaleController.isExternalVpnActive(ctx)) {
+            if (enable && TailscaleController.isTailscaleVpnActive(ctx)) {
                 TailscaleController.disconnect(ctx)
-                delay(700L)
-                _state.update { it.copy(isTailscaleVpnActive = TailscaleController.isExternalVpnActive(ctx)) }
+                var stillOn = true
+                repeat(10) {
+                    delay(300L)
+                    stillOn = TailscaleController.isTailscaleVpnActive(ctx)
+                    if (!stillOn) return@repeat
+                }
+                _state.update { it.copy(isTailscaleVpnActive = stillOn) }
             }
             val allowed = coordinator.setManualDnsPreference(enable)
             if (!allowed) {
@@ -882,6 +927,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } else {
+                delay(350L)
                 refresh()
             }
         }
